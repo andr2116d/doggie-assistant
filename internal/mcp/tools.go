@@ -173,8 +173,9 @@ type taskView struct {
 	Progress   string `json:"progress,omitempty"`
 	Percent    int    `json:"percent,omitempty"`
 	// SecondsLeft is how long a running task that told when it ends has
-	// left.
+	// left; if Paused, once it goes on.
 	SecondsLeft int      `json:"seconds_left,omitempty"`
+	Paused      bool     `json:"paused,omitempty"`
 	Question    string   `json:"question,omitempty"`
 	Options     []string `json:"options,omitempty"`
 	Result      any      `json:"result,omitempty"`
@@ -223,7 +224,7 @@ func (s *Server) instructTaskDescription() string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return "Tell a running task to change what it is doing, without starting it again: give a timer more or less time. " +
+	return "Tell a running task to change what it is doing, without starting it again: give a timer more or less time, pause it or let it go on. " +
 		"It returns the task as it is afterwards.\n\nInstruction schemas, by task kind:" + b.String()
 }
 
@@ -416,7 +417,11 @@ func (s *Server) view(t events.TaskInfo, turn Turn) taskView {
 		Question:    truncate(t.Question, maxTextRunes),
 		Error:       truncate(t.Error, maxTextRunes),
 	}
-	if t.Status == events.StatusRunning && !t.EndsAt.IsZero() {
+	switch {
+	case t.Status != events.StatusRunning:
+	case t.PausedS > 0:
+		v.Paused, v.SecondsLeft = true, t.PausedS
+	case !t.EndsAt.IsZero():
 		v.SecondsLeft = int(max(time.Until(t.EndsAt), 0) / time.Second)
 	}
 	for i, o := range t.Options {

@@ -235,9 +235,13 @@ func TestTaskViewTellsTheTimeLeft(t *testing.T) {
 	if got := s.view(task, Turn{}).SecondsLeft; got != 0 {
 		t.Errorf("SecondsLeft = %d once the time is over", got)
 	}
+	task.EndsAt, task.PausedS = time.Time{}, 95
+	if v := s.view(task, Turn{}); !v.Paused || v.SecondsLeft != 95 {
+		t.Errorf("a paused task: paused %v with %d s left, want 95", v.Paused, v.SecondsLeft)
+	}
 	task.Status, task.EndsAt = events.StatusDone, time.Now().Add(time.Hour)
-	if got := s.view(task, Turn{}).SecondsLeft; got != 0 {
-		t.Errorf("SecondsLeft = %d for a task that ended", got)
+	if v := s.view(task, Turn{}); v.SecondsLeft != 0 || v.Paused {
+		t.Errorf("a task that ended: paused %v with %d s left", v.Paused, v.SecondsLeft)
 	}
 }
 
@@ -382,6 +386,10 @@ func TestInstructTask(t *testing.T) {
 	if v.ID != started.TaskID || v.Status != "running" || v.SecondsLeft < 590 || v.SecondsLeft > 600 {
 		t.Errorf("the task afterwards = %+v, want it running with some 600 s left", v)
 	}
+	// Pausing and going on are instructions too.
+	for _, how := range []string{"pause", "resume"} {
+		callOK(t, cs, "instruct_task", map[string]any{"task_id": started.TaskID, "instruction": map[string]any{how: true}}, &v)
+	}
 	// What the task itself refuses comes with its reason.
 	mustContain(t, callErr(t, cs, "instruct_task", map[string]any{"task_id": started.TaskID, "instruction": map[string]any{"add_seconds": 13}}), "won't count that")
 }
@@ -402,6 +410,9 @@ func TestInstructTaskRejectsWhatItMustNotPassOn(t *testing.T) {
 		{"too much", map[string]any{"add_seconds": 86341}, "invalid instruction"},
 		{"not a number", map[string]any{"add_seconds": "60"}, "invalid instruction"},
 		{"fractional", map[string]any{"add_seconds": 2.5}, "invalid instruction"},
+		{"not pausing", map[string]any{"pause": false}, "invalid instruction"},
+		{"two at once", map[string]any{"pause": true, "resume": true}, "invalid instruction"},
+		{"pause and time", map[string]any{"pause": true, "add_seconds": 60}, "invalid instruction"},
 	} {
 		args := map[string]any{"task_id": timer}
 		if tt.instruction != nil {

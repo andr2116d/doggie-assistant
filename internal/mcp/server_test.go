@@ -253,7 +253,7 @@ func TestListsTheToolsWithTheirRisk(t *testing.T) {
 	}
 	want := map[string]events.Risk{
 		"start_task": events.RiskAct, "list_tasks": events.RiskRead, "get_task": events.RiskRead,
-		"cancel_task": events.RiskAct, "answer_task": events.RiskAct,
+		"cancel_task": events.RiskAct, "answer_task": events.RiskAct, "instruct_task": events.RiskAct,
 	}
 	if got := h.mcp.Tools(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("Tools() = %v, want %v", got, want)

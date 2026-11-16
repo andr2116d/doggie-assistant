@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -124,9 +125,32 @@ func (h *harness) funcs() map[string]worker.Func {
 			}
 		},
 		events.KindDemoAsk.Name: ask,
-		kindLock.Name:           ask,
-		kindLong.Name:           ask,
-		"other.ask":             ask, // a kind the brain doesn't know
+		// A timer that ends, when told, that many seconds from then; 13
+		// brings bad luck.
+		events.KindTimer.Name: func(ctx context.Context, t *worker.Task) (any, error) {
+			for {
+				select {
+				case told := <-t.Instructions():
+					var how struct {
+						AddSeconds int `json:"add_seconds"`
+					}
+					if err := told.Decode(&how); err != nil || how.AddSeconds == 13 {
+						told.Refuse(errors.New("the timer won't count that"))
+						continue
+					}
+					if err := t.Expect(ctx, "", time.Now().Add(time.Duration(how.AddSeconds)*time.Second)); err != nil {
+						told.Refuse(err)
+						continue
+					}
+					told.Done()
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		},
+		kindLock.Name: ask,
+		kindLong.Name: ask,
+		"other.ask":   ask, // a kind the brain doesn't know
 		kindBig.Name: func(ctx context.Context, t *worker.Task) (any, error) {
 			in := struct {
 				Result   int    `json:"result_bytes"`

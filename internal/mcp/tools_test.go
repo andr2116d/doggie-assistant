@@ -169,11 +169,12 @@ func TestToolsReportAMissingTaskManager(t *testing.T) {
 	h := &harness{t: t, srv: srv, mcp: s}
 	_, cs := h.bound("th")
 	for name, args := range map[string]map[string]any{
-		"start_task":  {"kind": "demo.sleep", "description": "x"},
-		"list_tasks":  {},
-		"get_task":    {"task_id": "t1"},
-		"cancel_task": {"task_id": "t1"},
-		"answer_task": {"task_id": "t1", "answer": "yes"},
+		"start_task":    {"kind": "demo.sleep", "description": "x"},
+		"list_tasks":    {},
+		"get_task":      {"task_id": "t1"},
+		"cancel_task":   {"task_id": "t1"},
+		"answer_task":   {"task_id": "t1", "answer": "yes"},
+		"instruct_task": {"task_id": "t1", "instruction": map[string]any{"add_seconds": 60}},
 	} {
 		mustContain(t, callErr(t, cs, name, args), "task manager is not running")
 	}
@@ -365,6 +366,67 @@ func TestAnswerTask(t *testing.T) {
 	}
 	// It no longer waits for an answer.
 	mustContain(t, callErr(t, cs, "answer_task", map[string]any{"task_id": started.TaskID, "answer": "Compras"}), "not waiting")
+}
+
+// A running task is told to change what it does, and the tool returns it
+// as it is afterwards.
+func TestInstructTask(t *testing.T) {
+	h := newHarness(t)
+	_, cs := h.bound("th")
+	var started startTaskOut
+	callOK(t, cs, "start_task", map[string]any{"kind": "timer", "description": "Té", "input": map[string]any{"seconds": 60}}, &started)
+	h.waitStatus(started.TaskID, events.StatusRunning)
+
+	var v taskView
+	callOK(t, cs, "instruct_task", map[string]any{"task_id": started.TaskID, "instruction": map[string]any{"add_seconds": 600}}, &v)
+	if v.ID != started.TaskID || v.Status != "running" || v.SecondsLeft < 590 || v.SecondsLeft > 600 {
+		t.Errorf("the task afterwards = %+v, want it running with some 600 s left", v)
+	}
+	// What the task itself refuses comes with its reason.
+	mustContain(t, callErr(t, cs, "instruct_task", map[string]any{"task_id": started.TaskID, "instruction": map[string]any{"add_seconds": 13}}), "won't count that")
+}
+
+func TestInstructTaskRejectsWhatItMustNotPassOn(t *testing.T) {
+	h := newHarness(t)
+	_, cs := h.bound("th")
+	timer := h.startDirect(events.TaskSpec{Kind: "timer", Input: json.RawMessage(`{"seconds":60}`)})
+	h.waitStatus(timer, events.StatusRunning)
+	for _, tt := range []struct {
+		name        string
+		instruction any
+		want        string
+	}{
+		{"none", nil, "instruction"},
+		{"empty", map[string]any{}, "invalid instruction"},
+		{"unknown field", map[string]any{"minutes": 5}, "invalid instruction"},
+		{"too much", map[string]any{"add_seconds": 86341}, "invalid instruction"},
+		{"not a number", map[string]any{"add_seconds": "60"}, "invalid instruction"},
+		{"fractional", map[string]any{"add_seconds": 2.5}, "invalid instruction"},
+	} {
+		args := map[string]any{"task_id": timer}
+		if tt.instruction != nil {
+			args["instruction"] = tt.instruction
+		}
+		mustContain(t, callErr(t, cs, "instruct_task", args), tt.want)
+	}
+	if info := h.get(timer); !info.EndsAt.IsZero() {
+		t.Errorf("an invalid instruction reached the task: it ends at %v", info.EndsAt)
+	}
+	add := map[string]any{"add_seconds": 60}
+	mustContain(t, callErr(t, cs, "instruct_task", map[string]any{"task_id": "t999", "instruction": add}), "unknown task")
+	mustContain(t, callErr(t, cs, "instruct_task", map[string]any{"task_id": "../x", "instruction": add}), "task_id")
+
+	// A kind that takes none, and a sensitive task, which only its user
+	// may change.
+	sleep := h.startDirect(events.TaskSpec{Kind: "demo.sleep"})
+	h.waitStatus(sleep, events.StatusRunning)
+	mustContain(t, callErr(t, cs, "instruct_task", map[string]any{"task_id": sleep, "instruction": add}), "takes no instructions")
+	private := h.startDirect(events.TaskSpec{Kind: "timer", Sensitive: true, Input: json.RawMessage(`{"seconds":60}`)})
+	h.waitStatus(private, events.StatusRunning)
+	mustContain(t, callErr(t, cs, "instruct_task", map[string]any{"task_id": private, "instruction": add}), "sensitive")
+	if info := h.get(private); !info.EndsAt.IsZero() {
+		t.Errorf("the LLM changed a sensitive task: it ends at %v", info.EndsAt)
+	}
 }
 
 func TestAnswerTaskRejectsBadAnswers(t *testing.T) {

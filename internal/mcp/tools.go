@@ -43,10 +43,21 @@ const (
 // confirmation on a trusted channel; until that flow exists they are refused.
 var errNeedsConfirmation = errors.New("this action is sensitive and needs the user's confirmation, which is not available yet: tell the user you can't do it")
 
-// kind is a task kind the tools may start, with its compiled input schema.
+// kind is a task kind the tools may start, with its compiled schemas:
+// its input's and, if it takes instructions, theirs.
 type kind struct {
 	events.TaskKind
-	schema *jsonschema.Resolved
+	schema       *jsonschema.Resolved
+	instructions *jsonschema.Resolved
+}
+
+// compile resolves one of a kind's JSON Schemas.
+func compile(raw json.RawMessage) (*jsonschema.Resolved, error) {
+	var s jsonschema.Schema
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, err
+	}
+	return s.Resolve(nil)
 }
 
 func compileKinds(list []events.TaskKind) (map[string]kind, error) {
@@ -63,15 +74,17 @@ func compileKinds(list []events.TaskKind) (map[string]kind, error) {
 		default:
 			return nil, fmt.Errorf("mcp: task kind %q has unknown risk %q", k.Name, k.Risk)
 		}
-		var s jsonschema.Schema
-		if err := json.Unmarshal(k.InputSchema, &s); err != nil {
+		compiled := kind{TaskKind: k}
+		var err error
+		if compiled.schema, err = compile(k.InputSchema); err != nil {
 			return nil, fmt.Errorf("mcp: task kind %q: input schema: %w", k.Name, err)
 		}
-		resolved, err := s.Resolve(nil)
-		if err != nil {
-			return nil, fmt.Errorf("mcp: task kind %q: input schema: %w", k.Name, err)
+		if k.Instructions != nil {
+			if compiled.instructions, err = compile(k.Instructions); err != nil {
+				return nil, fmt.Errorf("mcp: task kind %q: instructions schema: %w", k.Name, err)
+			}
 		}
-		kinds[k.Name] = kind{TaskKind: k, schema: resolved}
+		kinds[k.Name] = compiled
 	}
 	return kinds, nil
 }
@@ -139,6 +152,11 @@ type answerTaskIn struct {
 	Answer string `json:"answer" jsonschema:"the user's answer to the task's question"`
 }
 
+type instructTaskIn struct {
+	TaskID      string         `json:"task_id" jsonschema:"the ID of the running task"`
+	Instruction map[string]any `json:"instruction" jsonschema:"what the task is told, matching its kind's instruction schema"`
+}
+
 type okOut struct {
 	OK bool `json:"ok"`
 }
@@ -183,6 +201,30 @@ func (s *Server) addTaskTools() {
 		Name:        "answer_task",
 		Description: "Give a task waiting for input the user's answer to its question. Only answer with what the user actually said; never make up an answer. Never use it for a question only the user can answer: it is refused.",
 	}, events.RiskAct, s.answerTask)
+	if desc := s.instructTaskDescription(); desc != "" {
+		addTool(s, &sdk.Tool{Name: "instruct_task", Description: desc}, events.RiskAct, s.instructTask)
+	}
+}
+
+// instructTaskDescription lists what the running tasks of each kind can be
+// told, or is empty if no kind takes instructions.
+func (s *Server) instructTaskDescription() string {
+	var b strings.Builder
+	for _, k := range s.ordered {
+		if k.Instructions == nil {
+			continue
+		}
+		var schema bytes.Buffer
+		if err := json.Compact(&schema, k.Instructions); err != nil {
+			schema.Write(k.Instructions)
+		}
+		fmt.Fprintf(&b, "\n- %s: %s", k.Name, schema.String())
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "Tell a running task to change what it is doing, without starting it again: give a timer more or less time. " +
+		"It returns the task as it is afterwards.\n\nInstruction schemas, by task kind:" + b.String()
 }
 
 // startTaskSchema is start_task's input schema. It lets input be null:
@@ -320,6 +362,32 @@ func (s *Server) answerTask(ctx context.Context, _ Turn, in answerTaskIn) (okOut
 		return okOut{}, busError(err)
 	}
 	return okOut{OK: true}, nil
+}
+
+func (s *Server) instructTask(ctx context.Context, turn Turn, in instructTaskIn) (taskView, error) {
+	info, err := s.lookup(ctx, in.TaskID)
+	if err != nil {
+		return taskView{}, err
+	}
+	k, ok := s.kinds[info.Kind]
+	switch {
+	case !ok || k.instructions == nil:
+		return taskView{}, fmt.Errorf("a %s task takes no instructions", info.Kind)
+	// The LLM must not change sensitive actions on its own.
+	case events.PersonMustAnswer(info, s.ordered):
+		return taskView{}, errNeedsConfirmation
+	}
+	if err := k.instructions.Validate(in.Instruction); err != nil {
+		return taskView{}, fmt.Errorf("invalid instruction for a %s task: %w", info.Kind, err)
+	}
+	raw, err := json.Marshal(in.Instruction)
+	if err != nil {
+		return taskView{}, err
+	}
+	if _, err := bus.Request(ctx, s.conn, events.InstructTask, events.TaskInstruction{TaskID: info.ID, Instruction: raw}); err != nil {
+		return taskView{}, busError(err)
+	}
+	return s.getTask(ctx, turn, taskRefIn{TaskID: info.ID})
 }
 
 func (s *Server) lookup(ctx context.Context, id string) (events.TaskInfo, error) {

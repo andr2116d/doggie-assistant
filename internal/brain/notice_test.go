@@ -121,6 +121,19 @@ func TestTimeOfDayIsToldByItsClock(t *testing.T) {
 	}
 }
 
+// A timer that ended late, as when DOGGIE was off at its time, says so.
+func TestLateTimerSaysHowLate(t *testing.T) {
+	h := newHarness(t, Options{Language: "es"})
+	h.say("th", "terminal", "hola")
+	h.nextTurn()
+	h.nextSpeak()
+	h.startTimer("th", `{"seconds":180,"label":"té","late_s":720}`)
+	h.release <- struct{}{}
+	if said := h.nextSpeak(); said.Data.Text != teaIsOver+" Te aviso con 12 min de retraso." {
+		t.Errorf("said %q", said.Data.Text)
+	}
+}
+
 // Several timers ending between two turns are all told to the LLM.
 func TestSeveralNoticesAreToldToTheLLM(t *testing.T) {
 	h := newHarness(t, Options{Language: "es"})

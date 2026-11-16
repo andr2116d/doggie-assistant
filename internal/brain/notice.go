@@ -28,14 +28,18 @@ func (b *Brain) noticeOf(in events.TurnInput) (string, bool) {
 	if json.Unmarshal(t.Result, &r) != nil || r.Seconds < 1 || r.Seconds > int(events.MaxTimer/time.Second) {
 		return "", false
 	}
-	if r.At == "" {
-		return prompts.TimerOver(b.opts.Language, label(r.Label), time.Duration(r.Seconds)*time.Second), true
+	text := prompts.TimerOver(b.opts.Language, label(r.Label), time.Duration(r.Seconds)*time.Second)
+	if r.At != "" {
+		hour, minute, ok := events.ParseClock(r.At)
+		if !ok {
+			return "", false
+		}
+		text = prompts.ClockReached(b.opts.Language, label(r.Label), hour, minute)
 	}
-	hour, minute, ok := events.ParseClock(r.At)
-	if !ok {
-		return "", false
+	if r.LateS > 0 {
+		text += prompts.Late(b.opts.Language, time.Duration(r.LateS)*time.Second)
 	}
-	return prompts.ClockReached(b.opts.Language, label(r.Label), hour, minute), true
+	return text, true
 }
 
 // label is a timer's label as it is said: on one line, without control

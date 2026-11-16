@@ -105,3 +105,12 @@ func TestClockReached(t *testing.T) {
 		}
 	}
 }
+
+func TestLate(t *testing.T) {
+	if got := Late("es-419", 12*time.Minute); got != " Te aviso con 12 min de retraso." {
+		t.Errorf("Late(es) = %q", got)
+	}
+	if got := Late("qu", 90*time.Second); got != " I'm telling you 1 min 30 s late." {
+		t.Errorf("Late(other) = %q", got)
+	}
+}

@@ -146,6 +146,24 @@ func ClockReached(lang, label string, hour, minute int) string {
 	return fmt.Sprintf(t.labelled, clock, label)
 }
 
+// late is added to a notice told after its time, with a %s for how long
+// after.
+var late = map[string]string{
+	"en": " I'm telling you %s late.",
+	"es": " Te aviso con %s de retraso.",
+}
+
+// Late is what DOGGIE adds, in the language lang (BCP 47), to a notice it
+// gives d after its time, e.g. because it was off then.
+func Late(lang string, d time.Duration) string {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	t, ok := late[base]
+	if !ok {
+		t = late["en"]
+	}
+	return fmt.Sprintf(t, span(d))
+}
+
 // span tells a duration in its two largest units, as "1 h 30 min", "3 min"
 // or "45 s". The units read the same in every language here.
 func span(d time.Duration) string {

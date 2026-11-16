@@ -87,3 +87,21 @@ func TestTimerOver(t *testing.T) {
 		}
 	}
 }
+
+func TestClockReached(t *testing.T) {
+	for _, tc := range []struct {
+		lang, label  string
+		hour, minute int
+		want         string
+	}{
+		{"es", "llamar al banco", 19, 30, "Son las 19:30: llamar al banco."},
+		{"es-419", "", 7, 5, "Son las 7:05, la hora que me pediste."},
+		{"es", "dormir", 1, 0, "Es la 1:00: dormir."},
+		{"en", "call the bank", 19, 30, "It's 19:30: call the bank."},
+		{"qu", " ", 0, 0, "It's 0:00, the time you asked me for."},
+	} {
+		if got := ClockReached(tc.lang, tc.label, tc.hour, tc.minute); got != tc.want {
+			t.Errorf("ClockReached(%q, %q, %d, %d) = %q, want %q", tc.lang, tc.label, tc.hour, tc.minute, got, tc.want)
+		}
+	}
+}

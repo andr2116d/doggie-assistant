@@ -116,6 +116,36 @@ func TimerOver(lang, label string, d time.Duration) string {
 	return fmt.Sprintf(t.labelled, label, span(d))
 }
 
+// clockReached is what DOGGIE says when the time of day a timer waited
+// for comes: labelled has a %s for the time and another for the timer's
+// label, plain only the former.
+var clockReached = map[string]struct{ labelled, plain string }{
+	"en": {"It's %s: %s.", "It's %s, the time you asked me for."},
+	"es": {"%s: %s.", "%s, la hora que me pediste."},
+}
+
+// ClockReached is what DOGGIE says, in the language lang (BCP 47), when
+// the clock shows the hour and minute a timer waited for. label is what
+// the timer was for, if it said.
+func ClockReached(lang, label string, hour, minute int) string {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	t, ok := clockReached[base]
+	if !ok {
+		base, t = "en", clockReached["en"]
+	}
+	clock := fmt.Sprintf("%d:%02d", hour, minute)
+	switch {
+	case base == "es" && hour == 1:
+		clock = "Es la " + clock // "la una"
+	case base == "es":
+		clock = "Son las " + clock
+	}
+	if label = strings.TrimSpace(label); label == "" {
+		return fmt.Sprintf(t.plain, clock)
+	}
+	return fmt.Sprintf(t.labelled, clock, label)
+}
+
 // span tells a duration in its two largest units, as "1 h 30 min", "3 min"
 // or "45 s". The units read the same in every language here.
 func span(d time.Duration) string {

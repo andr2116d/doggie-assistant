@@ -107,6 +107,20 @@ func TestTimerEndingDuringATurnIsToldAtOnce(t *testing.T) {
 	}
 }
 
+// A timer that waited for a time of day says the time, not how long it
+// counted.
+func TestTimeOfDayIsToldByItsClock(t *testing.T) {
+	h := newHarness(t, Options{Language: "es"})
+	h.say("th", "terminal", "hola")
+	h.nextTurn()
+	h.nextSpeak()
+	h.startTimer("th", `{"seconds":4000,"at":"19:30","label":"llamar al banco"}`)
+	h.release <- struct{}{}
+	if said := h.nextSpeak(); said.Data.Text != "Son las 19:30: llamar al banco." || !said.Data.Alert {
+		t.Errorf("said %+v", said.Data)
+	}
+}
+
 // Several timers ending between two turns are all told to the LLM.
 func TestSeveralNoticesAreToldToTheLLM(t *testing.T) {
 	h := newHarness(t, Options{Language: "es"})
@@ -154,7 +168,7 @@ func TestOtherEndsAreLeftToTheLLM(t *testing.T) {
 	h := newHarness(t, Options{Language: "es"})
 	h.say("th", "terminal", "hola")
 	h.nextTurn()
-	for _, input := range []string{`{"seconds":0}`, `{"seconds":86400}`, `"soon"`} {
+	for _, input := range []string{`{"seconds":0}`, `{"seconds":86400}`, `"soon"`, `{"seconds":60,"at":"25:00"}`} {
 		id := h.startTimer("th", input)
 		h.release <- struct{}{}
 		turn := h.nextTurn()

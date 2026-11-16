@@ -158,6 +158,16 @@ func (s *Screen) Notice(id string, kind NoticeKind, text string) {
 	})
 }
 
+// bell is the control character that sounds a terminal's bell.
+const bell = "\a"
+
+// Ring sounds the terminal's bell, to call the user to what was just shown.
+// What a terminal does with it is the user's choice: a sound, a flash, a
+// mark on its tab.
+func (s *Screen) Ring() {
+	s.do(func(v *view) { v.fs.t.Write([]byte(bell)) })
+}
+
 // SetConnection shows whether the chat is connected, and how, on the top
 // bar.
 func (s *Screen) SetConnection(online bool, status string) {

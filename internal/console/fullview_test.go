@@ -313,6 +313,18 @@ func TestScreenPanelCountsDown(t *testing.T) {
 	f.waitShown(t, "0:00")
 }
 
+// The bell rings once per call, and stays out of what the screen draws.
+func TestScreenRings(t *testing.T) {
+	s, f := openScreen(t, 80, 20, ScreenOptions{})
+	s.Ring()
+	s.Reply("r1", "Se acabó el tiempo: té.")
+	// Calls run in order: once the reply shows, the bell was rung.
+	f.waitShown(t, "Se acabó el tiempo: té.")
+	if n := strings.Count(f.rawOutput(), bell); n != 1 {
+		t.Errorf("the bell rang %d times, want 1", n)
+	}
+}
+
 func TestCountdown(t *testing.T) {
 	for _, tt := range []struct {
 		left time.Duration

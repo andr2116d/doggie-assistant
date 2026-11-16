@@ -58,6 +58,10 @@ func (v *fullVT) Write(p []byte) (int, error) {
 			s = s[i+1:]
 			continue
 		}
+		if strings.HasPrefix(s, bell) {
+			s = s[len(bell):] // heard, not drawn
+			continue
+		}
 		it := graphemes.FromString(s)
 		it.Next()
 		g := it.Value()

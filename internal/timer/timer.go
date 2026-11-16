@@ -62,18 +62,14 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 	if err := task.Input(&in); err != nil {
 		return nil, err
 	}
+	in.LateS = 0 // told by the timer, never asked of it
 	if utf8.RuneCountInString(in.Label) > events.MaxTimerLabel {
 		return nil, fmt.Errorf("label must be at most %d characters", events.MaxTimerLabel)
 	}
-	// From when it was asked for, not from when the worker got it.
-	ends, err := t.end(&in, task.CreatedAt)
+	c, err := t.begin(ctx, task, &in)
 	if err != nil {
 		return nil, err
 	}
-	if err := task.Expect(ctx, "", ends); err != nil {
-		return nil, err
-	}
-	c := &count{timer: t, in: &in, ends: ends}
 	wait := time.NewTimer(0)
 	defer wait.Stop()
 	for {
@@ -98,10 +94,54 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 		}
 		left := c.ends.Sub(t.now())
 		if left <= 0 {
+			if -left >= lateAfter {
+				in.LateS = int(-left / time.Second)
+			}
 			return in, nil
 		}
 		wait.Reset(min(left, t.check))
 	}
+}
+
+// lateAfter is how long after its time a timer says it ended late: it was
+// not running, or the machine slept.
+const lateAfter = 10 * time.Second
+
+// begin is the timer as it starts: counting from when it was asked for,
+// which it tells, or, picked up after a restart, as it last told it was.
+func (t *Timer) begin(ctx context.Context, task *worker.Task, in *events.TimerResult) (*count, error) {
+	// From when it was asked for, not from when the worker got it.
+	ends, err := t.end(in, task.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	c := &count{timer: t, in: in, ends: ends}
+	var kept events.TimerResult
+	resumed, err := task.Recall(&kept)
+	if err != nil {
+		return nil, err
+	}
+	// One interrupted before it told anything starts over.
+	if !resumed || task.EndsAt.IsZero() && task.PausedS == 0 {
+		return c, c.tell(ctx, task, *in)
+	}
+	c.ends, c.paused = task.EndsAt, time.Duration(task.PausedS)*time.Second
+	if kept.Seconds > 0 {
+		in.Seconds, in.At = kept.Seconds, kept.At
+	}
+	return c, nil
+}
+
+// tell reports the timer's state to the task manager, with result, what
+// it would tell if it ended, kept for a restart.
+func (c *count) tell(ctx context.Context, task *worker.Task, result events.TimerResult) error {
+	if err := task.Remember(result); err != nil {
+		return err
+	}
+	if c.paused > 0 {
+		return task.Pause(ctx, c.paused)
+	}
+	return task.Expect(ctx, "", c.ends)
 }
 
 // count is a timer as it runs: counting until ends, or paused with some
@@ -159,13 +199,7 @@ func (c *count) follow(ctx context.Context, task *worker.Task, told worker.Instr
 		// It no longer ends at the time of day it waited for, if it did.
 		result.Seconds, result.At = seconds, ""
 	}
-	var err error
-	if next.paused > 0 {
-		err = task.Pause(ctx, next.paused)
-	} else {
-		err = task.Expect(ctx, "", next.ends)
-	}
-	if err != nil {
+	if err := next.tell(ctx, task, result); err != nil {
 		return fmt.Errorf("%w: %v", errNotTold, err)
 	}
 	c.ends, c.paused, *c.in = next.ends, next.paused, result

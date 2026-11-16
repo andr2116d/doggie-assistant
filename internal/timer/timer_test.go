@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,25 @@ import (
 // it, and returns a client connection.
 func setup(t *testing.T, tune func(*Timer)) *bus.Conn {
 	t.Helper()
+	h := newHarness(t)
+	h.startManager()
+	h.startTimer(tune)
+	return h.ready()
+}
+
+// harness runs a bus on which the task manager and the timer worker can be
+// started and stopped apart, as a restart does.
+type harness struct {
+	t   *testing.T
+	srv *bus.Server
+	log *slog.Logger
+	// stopManager and stopTimer stop the one running and wait for it.
+	stopManager, stopTimer func()
+	client                 *bus.Conn
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv, err := bus.Start(context.Background(), bus.Options{
 		Token: "t", StoreDir: t.TempDir(), MaxAge: time.Hour, MaxBytes: 64 << 20, Log: log,
@@ -27,33 +47,88 @@ func setup(t *testing.T, tune func(*Timer)) *bus.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Shutdown)
-	connect := func(name string) *bus.Conn {
-		c, err := srv.Connect(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close() })
-		return c
+	h := &harness{t: t, srv: srv, log: log}
+	h.client, err = srv.Connect("client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.client.Close() })
+	return h
+}
+
+// start runs a component on its own connection and returns how to stop it.
+func (h *harness) start(name string, run func(ctx context.Context, c *bus.Conn) error) func() {
+	h.t.Helper()
+	c, err := h.srv.Connect(name)
+	if err != nil {
+		h.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go manager.New(connect("tasks"), log, manager.DefaultOptions()).Run(ctx)
-	tm := New(connect("timer"), log)
-	tune(tm)
-	go tm.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(ctx, c)
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			<-done
+			c.Close()
+		})
+	}
+	h.t.Cleanup(stop)
+	return stop
+}
 
-	client := connect("client")
+func (h *harness) startManager() {
+	h.stopManager = h.start("tasks", func(ctx context.Context, c *bus.Conn) error {
+		opts := manager.DefaultOptions()
+		opts.ResumeTimeout, opts.HeartbeatInterval = 2*time.Second, 100*time.Millisecond
+		return manager.New(c, h.log, opts).Run(ctx)
+	})
+}
+
+func (h *harness) startTimer(tune func(*Timer)) {
+	h.stopTimer = h.start("timer", func(ctx context.Context, c *bus.Conn) error {
+		tm := New(c, h.log)
+		tune(tm)
+		return tm.Run(ctx)
+	})
+}
+
+// waitManager waits until the task manager answers.
+func (h *harness) waitManager() {
+	h.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		// Ready when both the manager and the timer worker answer.
 		rctx, rcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		_, err := bus.Request(rctx, client, events.StartTask, events.TaskSpec{Kind: "timer", Input: json.RawMessage(`{"seconds":0}`)})
+		_, err := bus.Request(rctx, h.client, events.ListTasks, events.TaskListRequest{})
 		rcancel()
 		if err == nil {
-			return client
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timer not ready: %v", err)
+			h.t.Fatalf("task manager not ready: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// ready waits until both the manager and the timer worker answer, and
+// returns a client connection.
+func (h *harness) ready() *bus.Conn {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rctx, rcancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, err := bus.Request(rctx, h.client, events.StartTask, events.TaskSpec{Kind: "timer", Input: json.RawMessage(`{"seconds":0}`)})
+		rcancel()
+		if err == nil {
+			return h.client
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timer not ready: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -64,7 +139,9 @@ func shortSeconds(tm *Timer) { tm.second, tm.check = 20*time.Millisecond, 5*time
 
 func start(t *testing.T, c *bus.Conn, input string) string {
 	t.Helper()
-	ref, err := bus.Request(context.Background(), c, events.StartTask, events.TaskSpec{Kind: "timer", Input: json.RawMessage(input)})
+	ref, err := bus.Request(context.Background(), c, events.StartTask, events.TaskSpec{
+		Kind: "timer", Input: json.RawMessage(input), TimeoutS: int(events.KindTimer.Timeout / time.Second),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

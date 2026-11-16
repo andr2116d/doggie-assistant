@@ -1,7 +1,7 @@
 // Package manager is the task manager component: the source of truth for the
 // state of every task.
 //
-// It serves the task commands (start, cancel, answer, list, get), dispatches
+// It serves the task commands (start, cancel, answer, instruct, list, get), dispatches
 // each task to a worker of its kind, takes the reports of the worker that
 // accepted it, enforces timeouts and cancels subtasks with their parent. It
 // is the only one that publishes task events, so they are logged in the
@@ -32,7 +32,7 @@ import (
 	"github.com/andr2116d/doggie-assistant/internal/task"
 )
 
-// controlTimeout bounds round trips to a worker (cancel, answer).
+// controlTimeout bounds round trips to a worker (cancel, answer, instruct).
 const controlTimeout = 5 * time.Second
 
 // List limits: the reply must fit in one NATS message (1 MB by default).
@@ -190,6 +190,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	instructions, err := bus.Serve(runCtx, m.conn, events.InstructTask)
+	if err != nil {
+		return err
+	}
 	lists, err := bus.Serve(runCtx, m.conn, events.ListTasks)
 	if err != nil {
 		return err
@@ -262,6 +266,11 @@ func (m *Manager) Run(ctx context.Context) error {
 	wg.Go(func() {
 		routed(runCtx, m, answers, func(r events.TaskAnswer) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskAnswer, events.Ack]) {
 			s.answer(runCtx, in)
+		})
+	})
+	wg.Go(func() {
+		routed(runCtx, m, instructions, func(r events.TaskInstruction) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskInstruction, events.Ack]) {
+			s.instruct(runCtx, in)
 		})
 	})
 	wg.Go(func() {

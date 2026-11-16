@@ -73,7 +73,7 @@ func SatellitePermissions(name string, channels, kinds []string) bus.Permissions
 	}
 	return bus.Permissions{
 		Publish: append(publish,
-			StartTask.Wire(), AnswerTask.Wire(), ListTasks.Wire(), GetTask.Wire(), BrainHistory.Wire(),
+			StartTask.Wire(), AnswerTask.Wire(), InstructTask.Wire(), ListTasks.Wire(), GetTask.Wire(), BrainHistory.Wire(),
 		),
 		Subscribe: append(subscribe, bus.AllEvents, OutSpeakDelta.Wire()),
 	}

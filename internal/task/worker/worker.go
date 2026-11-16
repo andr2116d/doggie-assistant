@@ -44,6 +44,72 @@ type Task struct {
 	worker  string
 	answers chan string
 	asking  atomic.Bool
+	// instructions carries what the task is told while it runs, once it
+	// listens.
+	instructions chan Instruction
+	listens      atomic.Bool
+}
+
+// instructionWait bounds how long an instruction waits for the task to
+// take it and to answer it.
+const instructionWait = 3 * time.Second
+
+// Instruction is something a running task is told to do. The task must
+// answer it, with Done or Refuse, soon: whoever sent it is waiting.
+type Instruction struct {
+	data  json.RawMessage
+	reply chan error
+}
+
+// Decode decodes the instruction into v.
+func (i Instruction) Decode(v any) error {
+	if err := json.Unmarshal(i.data, v); err != nil {
+		return fmt.Errorf("invalid instruction: %w", err)
+	}
+	return nil
+}
+
+// Done tells the sender the task follows the instruction.
+func (i Instruction) Done() { i.answer(nil) }
+
+// Refuse tells the sender why the task can't follow the instruction.
+func (i Instruction) Refuse(err error) { i.answer(err) }
+
+// answer keeps the first answer only: a second one must not block the task.
+func (i Instruction) answer(err error) {
+	select {
+	case i.reply <- err:
+	default:
+	}
+}
+
+// Instructions delivers what the task is told to do while it runs. A task
+// that never calls it takes no instructions: they are refused for it.
+func (t *Task) Instructions() <-chan Instruction {
+	t.listens.Store(true)
+	return t.instructions
+}
+
+// instruct hands the task an instruction and waits for its answer.
+func (t *Task) instruct(ctx context.Context, data json.RawMessage) error {
+	if !t.listens.Load() {
+		return fmt.Errorf("a %s task takes no instructions", t.Kind)
+	}
+	ctx, cancel := context.WithTimeout(ctx, instructionWait)
+	defer cancel()
+	// Room for the answer, so a task that answers late doesn't block.
+	in := Instruction{data: data, reply: make(chan error, 1)}
+	select {
+	case t.instructions <- in:
+	case <-ctx.Done():
+		return errors.New("the task is busy or ending: it did not take the instruction")
+	}
+	select {
+	case err := <-in.reply:
+		return err
+	case <-ctx.Done():
+		return errors.New("the task did not say whether it follows the instruction")
+	}
 }
 
 // Input decodes the task's input into v. An empty input leaves v unchanged.
@@ -161,7 +227,7 @@ func Start(ctx context.Context, conn *bus.Conn, log *slog.Logger, funcs map[stri
 }
 
 // run executes one task: it serves the task's control command (cancel,
-// answer), accepts the task, calls fn and reports the outcome.
+// answer, instruct), accepts the task, calls fn and reports the outcome.
 func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, in bus.Incoming[events.TaskInfo, events.Ack], fn Func) {
 	info := in.Req
 	log = log.With("task", info.ID, "kind", info.Kind)
@@ -174,7 +240,10 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 		defer cancelDeadline()
 	}
 
-	t := &Task{TaskInfo: info, conn: conn, worker: worker, answers: make(chan string, 1)}
+	t := &Task{
+		TaskInfo: info, conn: conn, worker: worker,
+		answers: make(chan string, 1), instructions: make(chan Instruction),
+	}
 	t.Claim = ""
 	// Served before accepting, so a cancellation right after can't be lost.
 	controls, err := bus.Serve(taskCtx, conn, events.ControlTask.With(worker, info.ID))
@@ -196,6 +265,15 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 					continue
 				}
 				c.Reply(events.Ack{})
+			case events.ControlInstruct:
+				// Apart, so a cancellation doesn't wait behind it.
+				go func() {
+					if err := t.instruct(taskCtx, c.Req.Instruction); err != nil {
+						c.Fail(err)
+						return
+					}
+					c.Reply(events.Ack{})
+				}()
 			default:
 				c.Fail(fmt.Errorf("unknown control action %q", c.Req.Action))
 			}

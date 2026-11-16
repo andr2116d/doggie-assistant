@@ -248,3 +248,82 @@ func TestWorkerBeatsWhileTheTaskRuns(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// An instruction reaches a task that listens and comes back with its
+// answer; it is refused for a task that takes none, or that listens but
+// is busy, and it never holds back a cancellation.
+func TestInstructionsReachTheTask(t *testing.T) {
+	w, client := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stuck := make(chan struct{})
+	funcs := map[string]Func{
+		"test.block": blockUntilDone,
+		"test.obeys": func(ctx context.Context, task *Task) (any, error) {
+			for {
+				select {
+				case told := <-task.Instructions():
+					var how struct{ Do string }
+					if err := told.Decode(&how); err != nil || how.Do != "go on" {
+						told.Refuse(errors.New("won't do that"))
+						told.Done() // a second answer is ignored
+						continue
+					}
+					told.Done()
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		},
+		"test.stuck": func(ctx context.Context, task *Task) (any, error) {
+			task.Instructions()
+			close(stuck)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	if _, err := Start(ctx, w, discardLog(), funcs); err != nil {
+		t.Fatal(err)
+	}
+	sendRun(t, client, "test.block", events.TaskInfo{ID: "t1"})
+	sendRun(t, client, "test.obeys", events.TaskInfo{ID: "t2"})
+	sendRun(t, client, "test.stuck", events.TaskInfo{ID: "t3"})
+	<-stuck
+	tell := func(id, instruction string) error {
+		_, err := bus.Request(ctx, client, events.ControlTask.With("worker", id), events.TaskControl{
+			Action: events.ControlInstruct, Instruction: json.RawMessage(instruction),
+		})
+		return err
+	}
+	if err := tell("t2", `{"do":"go on"}`); err != nil {
+		t.Errorf("an instruction the task follows: %v", err)
+	}
+	for _, tt := range []struct{ id, instruction, want string }{
+		{"t1", `{"do":"go on"}`, "takes no instructions"},
+		{"t2", `{"do":"explode"}`, "won't do that"},
+		{"t2", `"go on"`, "won't do that"},
+	} {
+		var remote *bus.RemoteError
+		if err := tell(tt.id, tt.instruction); !errors.As(err, &remote) || !strings.Contains(remote.Message, tt.want) {
+			t.Errorf("%s told %s: %v, want %q", tt.id, tt.instruction, err, tt.want)
+		}
+	}
+	// Still listening after refusing.
+	if err := tell("t2", `{"do":"go on"}`); err != nil {
+		t.Errorf("after a refusal: %v", err)
+	}
+
+	// The busy task's instruction waits; a cancellation doesn't wait for it.
+	waited := make(chan error, 1)
+	go func() { waited <- tell("t3", `{}`) }()
+	start := time.Now()
+	if _, err := bus.Request(ctx, client, events.ControlTask.With("worker", "t3"), events.TaskControl{Action: events.ControlCancel}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if err := <-waited; err == nil {
+		t.Error("a busy task that was cancelled followed an instruction")
+	}
+	if took := time.Since(start); took > instructionWait/2 {
+		t.Errorf("the cancellation and the refusal took %s", took)
+	}
+}

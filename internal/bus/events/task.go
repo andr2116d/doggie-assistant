@@ -190,6 +190,16 @@ type TaskAnswer struct {
 	Answer string `json:"answer"`
 }
 
+// TaskInstruction tells a running task to change what it is doing, in the
+// words of its kind (TaskKind.Instructions): a timer to count longer.
+type TaskInstruction struct {
+	TaskID      string          `json:"task_id"`
+	Instruction json.RawMessage `json:"instruction"`
+}
+
+// MaxInstruction bounds a TaskInstruction's instruction, in bytes.
+const MaxInstruction = 4 << 10
+
 // TaskListRequest filters the task list.
 type TaskListRequest struct {
 	ActiveOnly bool `json:"active_only,omitempty"`
@@ -210,8 +220,11 @@ var (
 	StartTask  = bus.NewCommand[TaskSpec, TaskRef]("task.start")
 	CancelTask = bus.NewCommand[TaskCancelRequest, Ack]("task.cancel")
 	AnswerTask = bus.NewCommand[TaskAnswer, Ack]("task.answer")
-	ListTasks  = bus.NewCommand[TaskListRequest, TaskList]("task.list")
-	GetTask    = bus.NewCommand[TaskRef, TaskInfo]("task.get")
+	// InstructTask hands a running task an instruction. It fails with the
+	// worker's reason when the task can't follow it.
+	InstructTask = bus.NewCommand[TaskInstruction, Ack]("task.instruct")
+	ListTasks    = bus.NewCommand[TaskListRequest, TaskList]("task.list")
+	GetTask      = bus.NewCommand[TaskRef, TaskInfo]("task.get")
 	// CancelTaskFrom is CancelTask asked for by a person directly, on a
 	// channel: CancelTaskFrom.With(channel), see CancelTaskOn. The bus only
 	// lets each satellite use its own channels, and CancelTask is for
@@ -233,6 +246,8 @@ type TaskControlAction string
 const (
 	ControlCancel TaskControlAction = "cancel"
 	ControlAnswer TaskControlAction = "answer"
+	// ControlInstruct hands the task an instruction.
+	ControlInstruct TaskControlAction = "instruct"
 )
 
 // TaskControl is sent by the manager to the worker running a task.
@@ -240,6 +255,8 @@ type TaskControl struct {
 	Action TaskControlAction `json:"action"`
 	Answer string            `json:"answer,omitempty"`
 	Reason string            `json:"reason,omitempty"`
+	// Instruction is what a ControlInstruct tells the task.
+	Instruction json.RawMessage `json:"instruction,omitempty"`
 }
 
 // Commands served by workers. RunTask is served per kind

@@ -441,6 +441,41 @@ func (s *shard) answer(ctx context.Context, in bus.Incoming[events.TaskAnswer, e
 	}()
 }
 
+// instruct hands a running task's worker an instruction and passes on its
+// answer. What the instruction changes shows in the task's next report:
+// the manager keeps no state for it.
+func (s *shard) instruct(ctx context.Context, in bus.Incoming[events.TaskInstruction, events.Ack]) {
+	t, err := s.lookup(in.Req.TaskID)
+	if err != nil {
+		in.Fail(err)
+		return
+	}
+	id, worker := t.ID(), t.Info().Worker
+	switch {
+	case t.Status() != events.StatusRunning || worker == "":
+		in.Fail(fmt.Errorf("task %s is not running (it is %s)", id, t.Status()))
+		return
+	case len(in.Req.Instruction) > events.MaxInstruction:
+		in.Fail(fmt.Errorf("the instruction is too long (%d bytes, max %d)", len(in.Req.Instruction), events.MaxInstruction))
+		return
+	}
+	go func() {
+		rctx, cancel := context.WithTimeout(ctx, controlTimeout)
+		defer cancel()
+		_, err := bus.Request(rctx, s.conn, events.ControlTask.With(worker, id), events.TaskControl{
+			Action: events.ControlInstruct, Instruction: in.Req.Instruction,
+		})
+		switch {
+		case errors.Is(err, bus.ErrNoHandler):
+			in.Fail(fmt.Errorf("task %s: its worker is gone", id))
+		case err != nil:
+			in.Fail(fmt.Errorf("task %s: %w", id, err))
+		default:
+			in.Reply(events.Ack{})
+		}
+	}()
+}
+
 // answered handles the worker's reply to a delivered answer.
 func (s *shard) answered(ctx context.Context, in bus.Incoming[events.TaskAnswer, events.Ack], id string, askedAt time.Time, err error) {
 	delete(s.answering, id)

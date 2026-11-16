@@ -46,15 +46,9 @@ func (t *Timer) Run(ctx context.Context) error {
 	return worker.Serve(ctx, t.conn, t.log, map[string]worker.Func{events.KindTimer.Name: t.count})
 }
 
-// Result is what a timer that ended tells.
-type Result struct {
-	Seconds int    `json:"seconds"`
-	Label   string `json:"label,omitempty"`
-}
-
 // count runs one timer: it waits until the task's time is over.
 func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
-	var in Result
+	var in events.TimerResult
 	if err := task.Input(&in); err != nil {
 		return nil, err
 	}

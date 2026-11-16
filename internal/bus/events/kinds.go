@@ -93,6 +93,13 @@ var KindTimer = TaskKind{
 // MaxTimerLabel bounds a timer's label, in characters.
 const MaxTimerLabel = 80
 
+// TimerResult is what a timer that ended tells: how long it counted and
+// what for.
+type TimerResult struct {
+	Seconds int    `json:"seconds"`
+	Label   string `json:"label,omitempty"`
+}
+
 // TaskKinds returns the task kinds the brain may start.
 func TaskKinds() []TaskKind {
 	return []TaskKind{KindTimer, KindDemoSleep, KindDemoAsk}

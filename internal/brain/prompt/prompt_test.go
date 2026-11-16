@@ -158,6 +158,10 @@ func TestBuildTellsHowLongATaskHasLeft(t *testing.T) {
 			t.Errorf("%s left:\n%s\nwant %q", tt.left, got, tt.want)
 		}
 	}
+	paused := events.TaskInfo{ID: "t1", TaskSpec: events.TaskSpec{Kind: "timer"}, Status: events.StatusRunning, PausedS: 133}
+	if got := Build(Context{Now: at(0), Tasks: []events.TaskInfo{paused}}); !strings.Contains(got, "- t1 timer: running, paused with 2 min 13 s left\n") {
+		t.Errorf("a paused task:\n%s", got)
+	}
 	waiting := events.TaskInfo{ID: "t1", TaskSpec: events.TaskSpec{Kind: "timer"}, Status: events.StatusWaitingInput, Question: "¿Sigo?", EndsAt: at(5)}
 	if got := Build(Context{Now: at(0), Tasks: []events.TaskInfo{waiting}}); strings.Contains(got, "left") {
 		t.Errorf("a waiting task counts down:\n%s", got)

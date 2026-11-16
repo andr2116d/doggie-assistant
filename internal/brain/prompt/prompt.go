@@ -249,7 +249,10 @@ func status(t events.TaskInfo, now time.Time) string {
 		if t.Progress != "" {
 			s += ", <data>" + esc(cut(t.Progress, maxDataText)) + "</data>"
 		}
-		if !t.EndsAt.IsZero() {
+		switch {
+		case t.PausedS > 0:
+			s += ", paused with " + timeLeft(time.Duration(t.PausedS)*time.Second)
+		case !t.EndsAt.IsZero():
 			s += ", " + timeLeft(t.EndsAt.Sub(now))
 		}
 		return s

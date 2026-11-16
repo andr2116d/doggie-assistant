@@ -149,11 +149,15 @@ func recordMeasures(rec *events.BrainTurnData, d *llm.Done) {
 // say publishes a text block for the thread's channel. It is published even
 // while DOGGIE stops: it was already written.
 func (b *Brain) say(job turnJob, text string, block int, cause string) {
+	b.speak(job, events.SpeakData{Text: text, Block: block}, cause)
+}
+
+// speak publishes what to say on the job's thread and channel.
+func (b *Brain) speak(job turnJob, what events.SpeakData, cause string) {
+	what.ThreadID, what.Channel = job.thread, job.channel
 	ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
 	defer cancel()
-	if _, err := bus.Publish(ctx, b.conn, events.OutSpeak, events.SpeakData{
-		ThreadID: job.thread, Channel: job.channel, Text: text, Block: block,
-	}, bus.CausedBy(cause)); err != nil {
+	if _, err := bus.Publish(ctx, b.conn, events.OutSpeak, what, bus.CausedBy(cause)); err != nil {
 		b.log.Error("brain: could not say a reply", "thread", job.thread, "err", err)
 	}
 }
@@ -197,9 +201,13 @@ func (b *Brain) warnLowUsage(job turnJob, rec *events.BrainTurnData, usage *llm.
 	b.say(job, text, block, cause)
 }
 
-// ownReplies is how many of a turn's last replies DOGGIE wrote itself: that
-// the usage limit is spent, or that little of it is left.
+// ownReplies is how many of a turn's last replies DOGGIE wrote itself: all
+// of a notice's, or that the usage limit is spent or that little of it is
+// left.
 func ownReplies(rec events.BrainTurnData) int {
+	if rec.Notice {
+		return len(rec.Replies)
+	}
 	if rec.Failure == events.FailureUsageLimit || len(rec.LowUsage) > 0 {
 		return min(1, len(rec.Replies))
 	}

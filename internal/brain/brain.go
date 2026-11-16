@@ -7,7 +7,8 @@
 // with out.speak and records the turn with brain.turn. Whatever arrives
 // during a turn waits for the next one. When a task requested by a thread
 // ends or needs an answer, the event joins that thread's queue, so the LLM
-// tells the user in context.
+// tells the user in context. A few events don't wait for the LLM: DOGGIE
+// tells them at once in fixed words, as a turn of its own.
 //
 // The brain is an actor: all state lives in the Run goroutine. Turns and
 // task lookups run in goroutines that send their outcome back to the loop.
@@ -109,6 +110,9 @@ type thread struct {
 	// cancelled are tasks the LLM cancelled itself: their task.cancelled
 	// event needs no announcement.
 	cancelled map[string]bool
+	// late are the notices told while the thread's turn runs: they join
+	// the history once it ends.
+	late []lateTurn
 }
 
 // New returns the brain component.
@@ -371,10 +375,21 @@ func (b *Brain) thread(id string) *thread {
 // remember adds a finished turn to its thread's history; logged is where
 // the turn was logged.
 func (b *Brain) remember(th *thread, logged bus.Meta, at time.Time, rec events.BrainTurnData) {
+	b.logged(th, logged, rec)
+	b.recall(th, at, rec)
+}
+
+// logged keeps a turn as it was logged, for whoever asks for the thread's
+// past turns.
+func (b *Brain) logged(th *thread, logged bus.Meta, rec events.BrainTurnData) {
 	th.past = append(th.past, events.PastTurn{ID: logged.ID, At: logged.Time, Seq: logged.Seq, Turn: rec})
 	if len(th.past) > maxPastTurns {
 		th.past = append([]events.PastTurn(nil), th.past[len(th.past)-maxPastTurns:]...)
 	}
+}
+
+// recall adds a turn to what the LLM is told of its thread's conversation.
+func (b *Brain) recall(th *thread, at time.Time, rec events.BrainTurnData) {
 	for _, a := range rec.Actions {
 		if a.Tool == "cancel_task" {
 			var in struct {
@@ -389,7 +404,7 @@ func (b *Brain) remember(th *thread, logged bus.Meta, at time.Time, rec events.B
 	if rec.Error != "" && len(rec.Replies) == 0 && len(rec.Actions) == 0 {
 		return
 	}
-	t := prompt.Turn{At: at, Replies: rec.Replies, Own: ownReplies(rec)}
+	t := prompt.Turn{At: at, Replies: rec.Replies, Own: ownReplies(rec), Fixed: rec.Notice}
 	for _, in := range rec.Inputs {
 		t.Inputs = append(t.Inputs, promptInput(in))
 	}
@@ -480,7 +495,7 @@ func (b *Brain) onTaskEvent(ctx context.Context, env bus.Envelope) {
 	// manager tells it.
 	hidden := env.Type == events.TaskNeedsInput.Type() && ref.Redacted
 	if info, ok := b.tasks[ref.TaskID]; ok && !hidden {
-		b.taskEvent(info, env)
+		b.taskEvent(ctx, info, env)
 		return
 	}
 	b.lookups[ref.TaskID] = []bus.Envelope{env}
@@ -489,12 +504,12 @@ func (b *Brain) onTaskEvent(ctx context.Context, env bus.Envelope) {
 		lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 		defer cancel()
 		info, err := bus.Request(lctx, b.conn, events.GetTask, ref.TaskRef)
-		b.do(ctx, results, func() { b.looked(ref.TaskID, info, err) })
+		b.do(ctx, results, func() { b.looked(ctx, ref.TaskID, info, err) })
 	}()
 }
 
 // looked handles the answer to a task lookup.
-func (b *Brain) looked(id string, info events.TaskInfo, err error) {
+func (b *Brain) looked(ctx context.Context, id string, info events.TaskInfo, err error) {
 	queued := b.lookups[id]
 	delete(b.lookups, id)
 	if err != nil {
@@ -502,12 +517,13 @@ func (b *Brain) looked(id string, info events.TaskInfo, err error) {
 		return
 	}
 	for _, env := range queued {
-		b.taskEvent(info, env)
+		b.taskEvent(ctx, info, env)
 	}
 }
 
-// taskEvent queues a task event for the thread that asked for the task.
-func (b *Brain) taskEvent(info events.TaskInfo, env bus.Envelope) {
+// taskEvent queues a task event for the thread that asked for the task, or
+// tells it at once if it has fixed words.
+func (b *Brain) taskEvent(ctx context.Context, info events.TaskInfo, env bus.Envelope) {
 	terminal := env.Type != events.TaskNeedsInput.Type()
 	switch {
 	case b.ended[info.ID]:
@@ -558,6 +574,10 @@ func (b *Brain) taskEvent(info events.TaskInfo, env bus.Envelope) {
 			d.Question, d.Options = info.Question, info.Options
 		}
 		in.Task.Question, in.Task.Options = d.Question, d.Options
+	}
+	if text, ok := b.noticeOf(in); ok {
+		b.tell(ctx, th, in, text)
+		return
 	}
 	b.enqueue(th, in)
 }
@@ -625,6 +645,10 @@ func (b *Brain) turnEnded(th *thread, job turnJob, rec events.BrainTurnData, log
 	b.running--
 	th.busy = false
 	b.remember(th, logged, job.started, rec)
+	for _, l := range th.late {
+		b.recall(th, l.at, l.rec)
+	}
+	th.late = nil
 	if len(th.pending) > 0 && !th.waiting {
 		th.waiting = true
 		b.order = append(b.order, th)

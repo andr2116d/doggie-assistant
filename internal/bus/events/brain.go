@@ -18,9 +18,12 @@ type BrainTurnData struct {
 	// Actions are the tools the LLM called, in order.
 	Actions []TurnAction `json:"actions,omitempty"`
 	// Replies are the texts said on Channel (each one also an out.speak).
-	Replies  []string `json:"replies,omitempty"`
-	Provider string   `json:"provider"`
-	Model    string   `json:"model,omitempty"`
+	Replies []string `json:"replies,omitempty"`
+	// Notice marks a turn the LLM took no part in: DOGGIE told the user
+	// itself, in fixed words, what its inputs say.
+	Notice   bool   `json:"notice,omitempty"`
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
 	// FirstTextMS is the time from the LLM receiving the input to its first
 	// text, or 0 if it wrote none. DurationMS is the whole turn.
 	FirstTextMS int64 `json:"first_text_ms,omitempty"`

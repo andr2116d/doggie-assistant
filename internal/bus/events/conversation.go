@@ -29,6 +29,9 @@ type SpeakData struct {
 	// Block numbers the text blocks of a turn, from 0, so a channel can
 	// match them with the OutSpeakDelta pieces it already showed.
 	Block int `json:"block"`
+	// Alert asks for the user's attention, e.g. a timer ended: a channel
+	// may ring as it says the text.
+	Alert bool `json:"alert,omitempty"`
 }
 
 // SpeakDeltaData is a piece of a text block as the LLM writes it.

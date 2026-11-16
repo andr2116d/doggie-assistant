@@ -228,6 +228,19 @@ func (h *harness) funcs() map[string]worker.Func {
 				return nil, ctx.Err()
 			}
 		},
+		// A timer ends when released, with its input as the result.
+		events.KindTimer.Name: func(ctx context.Context, t *worker.Task) (any, error) {
+			var in json.RawMessage
+			if err := t.Input(&in); err != nil {
+				return nil, err
+			}
+			select {
+			case <-h.release:
+				return in, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
 		events.KindDemoAsk.Name: func(ctx context.Context, t *worker.Task) (any, error) {
 			a, err := t.Ask(ctx, "¿Qué lista?", "Compras", "Trabajo")
 			return map[string]string{"answer": a}, err

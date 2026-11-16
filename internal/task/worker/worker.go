@@ -48,6 +48,49 @@ type Task struct {
 	// listens.
 	instructions chan Instruction
 	listens      atomic.Bool
+	// state is what Remember last took, sent with every report on how the
+	// task is doing.
+	state atomic.Pointer[json.RawMessage]
+}
+
+// Remember keeps state, encoded as JSON, with the task from its next
+// report on how it is doing (Progress, Expect, Pause). A task of a
+// resumable kind that runs again after a restart gets it back with Recall.
+func (t *Task) Remember(state any) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("encode the state of %s: %w", t.Kind, err)
+	}
+	if len(raw) > events.MaxTaskState {
+		return fmt.Errorf("the state of %s is too long (%d bytes, max %d)", t.Kind, len(raw), events.MaxTaskState)
+	}
+	msg := json.RawMessage(raw)
+	t.state.Store(&msg)
+	return nil
+}
+
+// Recall reports whether the task ran before a restart, and if so decodes
+// into state what it last remembered. The task's EndsAt and PausedS are
+// then as it last reported them.
+func (t *Task) Recall(state any) (bool, error) {
+	if !t.Resumed {
+		return false, nil
+	}
+	if len(t.State) == 0 {
+		return true, nil
+	}
+	if err := json.Unmarshal(t.State, state); err != nil {
+		return true, fmt.Errorf("invalid state for %s: %w", t.Kind, err)
+	}
+	return true, nil
+}
+
+// remembered is the state to send with a report.
+func (t *Task) remembered() json.RawMessage {
+	if s := t.state.Load(); s != nil {
+		return *s
+	}
+	return nil
 }
 
 // instructionWait bounds how long an instruction waits for the task to
@@ -127,7 +170,7 @@ func (t *Task) Input(v any) error {
 // It fails if the task is over, e.g. cancelled.
 func (t *Task) Progress(ctx context.Context, message string, percent int) error {
 	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
-		TaskID: t.ID, Message: message, Percent: percent,
+		TaskID: t.ID, Message: message, Percent: percent, State: t.remembered(),
 	})
 	return err
 }
@@ -137,7 +180,7 @@ func (t *Task) Progress(ctx context.Context, message string, percent int) error 
 // so a task that only waits reports once, not as the time passes.
 func (t *Task) Expect(ctx context.Context, message string, endsAt time.Time) error {
 	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
-		TaskID: t.ID, Message: message, EndsAt: endsAt,
+		TaskID: t.ID, Message: message, EndsAt: endsAt, State: t.remembered(),
 	})
 	return err
 }
@@ -147,7 +190,7 @@ func (t *Task) Expect(ctx context.Context, message string, endsAt time.Time) err
 // it goes on.
 func (t *Task) Pause(ctx context.Context, left time.Duration) error {
 	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
-		TaskID: t.ID, PausedS: max(1, int((left+time.Second-1)/time.Second)),
+		TaskID: t.ID, PausedS: max(1, int((left+time.Second-1)/time.Second)), State: t.remembered(),
 	})
 	return err
 }
@@ -196,7 +239,8 @@ func (t *Task) deliver(answer string) error {
 
 // Serve runs tasks of the given kinds until ctx is cancelled, then waits for
 // the running tasks to stop. Tasks interrupted that way fail with "worker
-// stopped".
+// stopped", except those of a kind that goes on after a restart, which are
+// left for a worker to pick up.
 func Serve(ctx context.Context, conn *bus.Conn, log *slog.Logger, funcs map[string]Func) error {
 	wait, err := Start(ctx, conn, log, funcs)
 	if err != nil {
@@ -255,6 +299,11 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 		answers: make(chan string, 1), instructions: make(chan Instruction),
 	}
 	t.Claim = ""
+	if len(info.State) > 0 {
+		// A task picked up again keeps what it remembered until it
+		// remembers something else.
+		t.state.Store(&info.State)
+	}
 	// Served before accepting, so a cancellation right after can't be lost.
 	controls, err := bus.Serve(taskCtx, conn, events.ControlTask.With(worker, info.ID))
 	if err != nil {
@@ -316,6 +365,9 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 	case cancelled.Load():
 		// The manager already recorded the cancellation.
 		log.Debug("task cancelled")
+	case err != nil && ctx.Err() != nil && events.Resumable(info.Kind) && !info.Sensitive:
+		// Left running: a worker picks it up when DOGGIE is back.
+		log.Debug("task left to be picked up")
 	case err != nil:
 		reason := err.Error()
 		switch {

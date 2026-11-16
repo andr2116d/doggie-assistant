@@ -34,6 +34,10 @@ type shard struct {
 	answering map[string]bool      // tasks with an answer being delivered
 	lastBeat  map[string]time.Time // last sign of life of each active task
 	claims    map[string]string    // what each task being dispatched is accepted with
+	resuming  map[string]bool      // tasks a worker is picking up after a restart
+	// interrupted are the tasks a restart caught running that can go on,
+	// until the manager can take a worker's reports.
+	interrupted []*task.Task
 }
 
 // inboxSize lets the manager hand a shard work without waiting for it.
@@ -49,12 +53,13 @@ func newShard(m *Manager) *shard {
 		answering: make(map[string]bool),
 		lastBeat:  make(map[string]time.Time),
 		claims:    make(map[string]string),
+		resuming:  make(map[string]bool),
 	}
 }
 
 // run rebuilds the shard's tasks from their logged events, fails the ones a
-// restart interrupted, tells ready how many, and then serves until ctx is
-// cancelled.
+// restart interrupted unless they can go on, tells ready how many it
+// failed, and then serves until ctx is cancelled.
 func (s *shard) run(ctx context.Context, logged []bus.Envelope, ready func(tasks, interrupted int)) {
 	defer s.stopTimers()
 	for _, env := range logged {
@@ -65,7 +70,11 @@ func (s *shard) run(ctx context.Context, logged []bus.Envelope, ready func(tasks
 		if t.Status().Terminal() {
 			continue
 		}
-		s.fail(ctx, t, "interrupted: DOGGIE restarted")
+		if resumable(t.Info()) {
+			s.interrupted = append(s.interrupted, t)
+			continue
+		}
+		s.fail(ctx, t, interruptedReason)
 		// The worker may still be running it (e.g. only the manager
 		// restarted): ask it to stop.
 		s.controlWorker(ctx, t, events.TaskControl{Action: events.ControlCancel, Reason: "interrupted"})
@@ -215,6 +224,90 @@ func (s *shard) start(ctx context.Context, in bus.Incoming[events.TaskSpec, even
 	}()
 }
 
+// interruptedReason is why a task a restart caught running fails.
+const interruptedReason = "interrupted: DOGGIE restarted"
+
+// resumeRetry is how often a task to pick up is offered again while no
+// worker of its kind listens yet.
+const resumeRetry = 200 * time.Millisecond
+
+// resumable reports whether a task caught running by a restart can go on:
+// its kind says so, a worker had it, and its input is in the log, which a
+// sensitive task's is not. One waiting for an answer lost its question
+// with its worker.
+func resumable(info events.TaskInfo) bool {
+	return events.Resumable(info.Kind) && !info.Sensitive && info.Status == events.StatusRunning && info.Worker != ""
+}
+
+// resume has a worker pick up a task a restart caught running, or whose
+// worker went silent. The worker that had it may still be at it, if only
+// the manager restarted: it is stopped first, so the task never runs twice. Its time to end goes on
+// counting from when it was created.
+func (s *shard) resume(ctx context.Context, t *task.Task) {
+	info := t.Info()
+	id, old := info.ID, info.Worker
+	s.resuming[id] = true
+	// Its next sign of life is the worker taking it.
+	delete(s.lastBeat, id)
+	if _, armed := s.timers[id]; !armed {
+		s.armTimer(ctx, id, time.Until(info.Deadline))
+	}
+	info.HeartbeatMS = int(s.opts.HeartbeatInterval / time.Millisecond)
+	info.Claim, info.Resumed = newClaim(), true
+	s.claims[id] = info.Claim
+	s.log.Info("picking up a task", "task", id, "kind", info.Kind)
+	go func() {
+		rctx, cancel := context.WithTimeout(ctx, s.opts.ResumeTimeout)
+		defer cancel()
+		cctx, cancelControl := context.WithTimeout(rctx, controlTimeout)
+		_, err := bus.Request(cctx, s.conn, events.ControlTask.With(old, id), events.TaskControl{Action: events.ControlCancel, Reason: "resumed"})
+		cancelControl()
+		if err != nil && !errors.Is(err, bus.ErrNoHandler) {
+			s.log.Debug("stop the worker a resumed task had", "task", id, "err", err)
+		}
+		for {
+			_, err = bus.Request(rctx, s.conn, events.RunTask.With(info.Kind), info)
+			if !errors.Is(err, bus.ErrNoHandler) {
+				break
+			}
+			select {
+			case <-rctx.Done():
+			case <-time.After(resumeRetry):
+				continue
+			}
+			break
+		}
+		s.do(ctx, func() { s.resumed(ctx, id, err) })
+	}()
+}
+
+// resumeInterrupted has workers pick up the tasks a restart caught running
+// that can go on.
+func (s *shard) resumeInterrupted(ctx context.Context) {
+	for _, t := range s.interrupted {
+		if !t.Status().Terminal() {
+			s.resume(ctx, t)
+		}
+	}
+	s.interrupted = nil
+}
+
+// resumed handles the outcome of offering a task to be picked up: if no
+// worker took it, it fails as any interrupted task.
+func (s *shard) resumed(ctx context.Context, id string, err error) {
+	delete(s.claims, id)
+	t, ok := s.tasks[id]
+	if !ok || !s.resuming[id] {
+		return // taken, or over meanwhile
+	}
+	delete(s.resuming, id)
+	if t.Status().Terminal() {
+		return
+	}
+	s.log.Warn("could not resume a task", "task", id, "err", err)
+	s.fail(ctx, t, interruptedReason)
+}
+
 // dispatched handles the worker's answer to a run request. A worker
 // accepts the task (WorkerAccept) before it answers, so by now the task
 // runs, unless it ended meanwhile.
@@ -263,6 +356,16 @@ func (s *shard) accept(ctx context.Context, in bus.Incoming[events.TaskClaim, ev
 		in.Fail(err)
 	case !dispatching || subtle.ConstantTimeCompare([]byte(claim), []byte(in.Req.Claim)) != 1:
 		in.Fail(fmt.Errorf("task %s: no such run request", t.ID()))
+	case s.resuming[t.ID()] && t.Status() == events.StatusRunning:
+		if err := t.Resume(worker, time.Now().UTC()); err != nil {
+			in.Fail(err)
+			return
+		}
+		delete(s.claims, t.ID())
+		delete(s.resuming, t.ID())
+		publish(ctx, s, events.TaskRunning, events.TaskRunningData{TaskID: t.ID(), Worker: worker})
+		s.alive(t.ID())
+		in.Reply(events.Ack{})
 	case t.Status() != events.StatusPending:
 		// Cancelled or timed out meanwhile, or taken by another worker.
 		in.Fail(fmt.Errorf("task %s is %s", t.ID(), t.Status()))
@@ -303,6 +406,9 @@ func (s *shard) reporting(ctx context.Context, worker, id string) (*task.Task, e
 
 func (s *shard) progress(ctx context.Context, in bus.Incoming[events.TaskProgressData, events.Ack]) {
 	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID)
+	if err == nil && len(in.Req.State) > events.MaxTaskState {
+		err = fmt.Errorf("the task's state is too long (%d bytes, max %d)", len(in.Req.State), events.MaxTaskState)
+	}
 	if err == nil {
 		err = t.Progress(in.Req, time.Now().UTC())
 	}
@@ -313,9 +419,10 @@ func (s *shard) progress(ctx context.Context, in bus.Incoming[events.TaskProgres
 	info := t.Info()
 	logged := events.TaskProgressData{
 		TaskID: info.ID, Message: info.Progress, Percent: info.Percent, EndsAt: info.EndsAt, PausedS: info.PausedS,
+		State: info.State,
 	}
 	if info.Sensitive {
-		logged.Message, logged.Redacted = "", true
+		logged.Message, logged.State, logged.Redacted = "", nil, true
 	}
 	publish(ctx, s, events.TaskProgress, logged)
 	in.Reply(events.Ack{})
@@ -534,6 +641,11 @@ func (s *shard) checkLiveness(ctx context.Context) {
 		last, ok := s.lastBeat[t.ID()]
 		if !ok || t.Status().Terminal() {
 			continue // failing a task before it cancelled this one
+		}
+		// Its worker stopped or died: one that can go on is picked up.
+		if resumable(t.Info()) {
+			s.resume(ctx, t)
+			continue
 		}
 		s.fail(ctx, t, fmt.Sprintf("worker stopped responding: no heartbeat for %s", time.Since(last).Round(time.Millisecond)))
 		s.controlWorker(ctx, t, events.TaskControl{Action: events.ControlCancel, Reason: "no heartbeat"})

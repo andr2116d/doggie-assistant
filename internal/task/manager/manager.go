@@ -6,7 +6,8 @@
 // accepted it, enforces timeouts and cancels subtasks with their parent. It
 // is the only one that publishes task events, so they are logged in the
 // order it applied them. On start it rebuilds its state from the event log
-// and fails the tasks a restart interrupted.
+// and fails the tasks a restart interrupted, or has a worker pick up those
+// of a kind that can go on.
 //
 // The tasks are shared among shards, actors that run apart, one per CPU by
 // default: a task and its subtasks always belong to the same one. The
@@ -53,6 +54,10 @@ type Options struct {
 	MaxTimeout time.Duration
 	// DispatchTimeout bounds how long a worker may take to accept a task.
 	DispatchTimeout time.Duration
+	// ResumeTimeout bounds how long, on start, the manager looks for a
+	// worker to pick up a task a restart interrupted: workers start at the
+	// same time as the manager.
+	ResumeTimeout time.Duration
 	// Retention is how long finished tasks are kept, and how far back the
 	// event log is read on start.
 	Retention time.Duration
@@ -74,6 +79,7 @@ func DefaultOptions() Options {
 		DefaultTimeout:    10 * time.Minute,
 		MaxTimeout:        24 * time.Hour,
 		DispatchTimeout:   10 * time.Second,
+		ResumeTimeout:     30 * time.Second,
 		Retention:         24 * time.Hour,
 		HeartbeatInterval: 5 * time.Second,
 		Shards:            min(runtime.GOMAXPROCS(0), maxShards),
@@ -109,6 +115,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.DispatchTimeout <= 0 {
 		o.DispatchTimeout = d.DispatchTimeout
+	}
+	if o.ResumeTimeout <= 0 {
+		o.ResumeTimeout = d.ResumeTimeout
 	}
 	if o.Retention <= 0 {
 		o.Retention = d.Retention
@@ -226,6 +235,12 @@ func (m *Manager) Run(ctx context.Context) error {
 	beats, err := bus.SubscribeSignalUnder(runCtx, m.conn, events.TaskAlive)
 	if err != nil {
 		return err
+	}
+
+	// Workers can report now: the tasks a restart caught running that can
+	// go on are offered to them.
+	for _, s := range m.shards {
+		s.do(runCtx, func() { s.resumeInterrupted(runCtx) })
 	}
 
 	// Requests of each kind are handed out in the order they came, so those

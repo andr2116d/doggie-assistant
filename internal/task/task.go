@@ -80,6 +80,16 @@ func (t *Task) Accept(worker string, now time.Time) error {
 	return nil
 }
 
+// Resume hands a running task to worker, which picks it up after a
+// restart.
+func (t *Task) Resume(worker string, now time.Time) error {
+	if err := t.transition(events.StatusRunning, now, events.StatusRunning); err != nil {
+		return err
+	}
+	t.info.Worker = worker
+	return nil
+}
+
 // Start marks the task running: a worker accepted it, or its question was
 // answered.
 func (t *Task) Start(now time.Time) error {
@@ -98,7 +108,7 @@ func (t *Task) Progress(p events.TaskProgressData, now time.Time) error {
 		return err
 	}
 	t.info.Progress, t.info.Percent = p.Message, max(0, min(p.Percent, 100))
-	t.info.EndsAt, t.info.PausedS = p.EndsAt, max(p.PausedS, 0)
+	t.info.EndsAt, t.info.PausedS, t.info.State = p.EndsAt, max(p.PausedS, 0), p.State
 	return nil
 }
 
@@ -161,8 +171,11 @@ func (t *Task) Apply(env bus.Envelope) error {
 		if err != nil {
 			return err
 		}
-		if ev.Data.Worker != "" && t.info.Status == events.StatusPending {
+		switch {
+		case ev.Data.Worker != "" && t.info.Status == events.StatusPending:
 			return t.Accept(ev.Data.Worker, now)
+		case ev.Data.Worker != "" && t.info.Status == events.StatusRunning:
+			return t.Resume(ev.Data.Worker, now)
 		}
 		return t.Start(now)
 	case events.TaskProgress.Type():

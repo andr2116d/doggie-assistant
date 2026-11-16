@@ -34,6 +34,10 @@ type TaskKind struct {
 	// Instructions is the JSON Schema of what a running task of this kind
 	// can be told to do (InstructTask). Nil if it takes no instructions.
 	Instructions json.RawMessage
+	// Resumable means a running task of this kind goes on after a
+	// restart, picked up by a worker from what it last reported, instead
+	// of failing as interrupted.
+	Resumable bool
 	// Timeout is how long a task of this kind may take, in whole seconds.
 	// Zero leaves it to the task manager's default.
 	Timeout time.Duration
@@ -106,7 +110,8 @@ var KindTimer = TaskKind{
 		"maxProperties": 1,
 		"additionalProperties": false
 	}`, -int(MaxTimer/time.Second), int(MaxTimer/time.Second))),
-	Timeout: 24 * time.Hour,
+	Resumable: true,
+	Timeout:   24 * time.Hour,
 }
 
 // MaxTimerLabel bounds a timer's label, in characters.
@@ -118,6 +123,9 @@ type TimerResult struct {
 	Seconds int    `json:"seconds"`
 	At      string `json:"at,omitempty"`
 	Label   string `json:"label,omitempty"`
+	// LateS is how long after its time the timer ended, in seconds, when
+	// it was late enough to matter: DOGGIE was off, or the machine asleep.
+	LateS int `json:"late_s,omitempty"`
 }
 
 // ParseClock reads a time of day as a timer takes it, "H:MM" or "HH:MM" in
@@ -138,6 +146,16 @@ func ParseClock(s string) (hour, minute int, ok bool) {
 // TaskKinds returns the task kinds the brain may start.
 func TaskKinds() []TaskKind {
 	return []TaskKind{KindTimer, KindDemoSleep, KindDemoAsk}
+}
+
+// Resumable reports whether tasks of the named kind go on after a restart.
+func Resumable(kind string) bool {
+	for _, k := range TaskKinds() {
+		if k.Name == kind {
+			return k.Resumable
+		}
+	}
+	return false
 }
 
 // TimeoutOf is how long a task of the named kind may take, or zero if the

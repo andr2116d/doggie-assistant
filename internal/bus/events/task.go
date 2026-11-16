@@ -87,12 +87,20 @@ type TaskInfo struct {
 	Error    string          `json:"error,omitempty"`
 	// Worker is who accepted the task, as the bus knows it.
 	Worker string `json:"worker,omitempty"`
+	// State is what the task's worker asked to keep, to pick the task up
+	// from after a restart. Only the worker reads it.
+	State json.RawMessage `json:"state,omitempty"`
 	// HeartbeatMS tells the worker how often to send TaskAlive, and Claim is
-	// what it accepts the task with (see WorkerAccept). They are set on run
-	// requests only.
+	// what it accepts the task with (see WorkerAccept). Resumed tells it the
+	// task ran before a restart: it goes on from what the task last
+	// reported. They are set on run requests only.
 	HeartbeatMS int    `json:"heartbeat_ms,omitempty"`
 	Claim       string `json:"claim,omitempty"`
+	Resumed     bool   `json:"resumed,omitempty"`
 }
+
+// MaxTaskState bounds TaskInfo.State, in bytes.
+const MaxTaskState = 4 << 10
 
 // TaskRef identifies a task.
 type TaskRef struct {
@@ -112,6 +120,9 @@ type TaskProgressData struct {
 	// PausedS says the task is paused, and how long it has left once it
 	// goes on, in seconds. A paused task doesn't tell when it ends.
 	PausedS int `json:"paused_s,omitempty"`
+	// State is what the worker needs to pick the task up after a restart,
+	// if its kind can: every report tells it whole.
+	State json.RawMessage `json:"state,omitempty"`
 	// Redacted means the message of a sensitive task was left out of the
 	// event; task.get tells it.
 	Redacted bool `json:"redacted,omitempty"`

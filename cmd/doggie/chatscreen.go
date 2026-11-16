@@ -48,10 +48,10 @@ type chatWords struct {
 	// reconnecting is the connection while it is lost; elsewhere labels
 	// what the user said in another chat of the same channel.
 	reconnecting, elsewhere string
-	// waiting tells a task waits for an answer; others how many tasks run
-	// in other conversations.
-	waiting string
-	others  func(n int) string
+	// waiting tells a task waits for an answer, paused that it is paused;
+	// others how many tasks run in other conversations.
+	waiting, paused string
+	others          func(n int) string
 	// tr puts the chat's other texts in the language.
 	tr translator
 	// commands are the chat's commands, as the menu shows them.
@@ -76,7 +76,7 @@ func words(lang string) chatWords {
 				Clock: spanishClock, Copied: "✓ copiado",
 			},
 			thinking: "pensando", reconnecting: "reconectando…", elsewhere: "tú, en otra ventana",
-			waiting: "espera tu respuesta", tr: spanish,
+			waiting: "espera tu respuesta", paused: "en pausa", tr: spanish,
 			commands: []console.Command{
 				{Name: "/tasks", Hint: "las tareas en curso"},
 				{Name: "/tasks all", Hint: "también las últimas que terminaron"},
@@ -102,7 +102,7 @@ func words(lang string) chatWords {
 			Copied: "✓ copied",
 		},
 		thinking: "thinking", reconnecting: "reconnecting…", elsewhere: "you, elsewhere",
-		waiting: "waits for your answer",
+		waiting: "waits for your answer", paused: "paused",
 		commands: []console.Command{
 			{Name: "/tasks", Hint: "the tasks in progress"},
 			{Name: "/tasks all", Hint: "also the last ones that ended"},
@@ -229,7 +229,11 @@ func (b *taskBoard) views(w chatWords) ([]console.TaskView, string) {
 		case info.Progress != "":
 			v.Detail = oneLineText(info.Progress)
 		}
-		if info.Status == events.StatusRunning && !info.EndsAt.IsZero() {
+		switch {
+		case info.Status != events.StatusRunning:
+		case info.PausedS > 0:
+			v.Paused, v.Detail = time.Duration(info.PausedS)*time.Second, w.paused
+		case !info.EndsAt.IsZero():
 			v.EndsAt, v.Since = info.EndsAt, info.CreatedAt
 		}
 		views = append(views, v)

@@ -200,6 +200,16 @@ func TestBoardViewsTellWhenATaskEnds(t *testing.T) {
 	if len(views) != 1 || !views[0].EndsAt.Equal(ends) || !views[0].Since.Equal(asked) {
 		t.Fatalf("views = %+v, want one that counts from %v to %v", views, asked, ends)
 	}
+	// Paused, it shows the time it has left standing still; going on, it
+	// counts down again.
+	b.event(env(events.TaskProgress, events.TaskProgressData{TaskID: "t1", PausedS: 95}))
+	if views, _ := b.views(words("es")); len(views) != 1 || views[0].Paused != 95*time.Second || !views[0].EndsAt.IsZero() || views[0].Detail != "en pausa" {
+		t.Errorf("a paused task: %+v", views)
+	}
+	b.event(env(events.TaskProgress, events.TaskProgressData{TaskID: "t1", EndsAt: ends}))
+	if views, _ := b.views(words("es")); len(views) != 1 || views[0].Paused != 0 || !views[0].EndsAt.Equal(ends) || views[0].Detail != "" {
+		t.Errorf("a task that goes on: %+v", views)
+	}
 	b.event(env(events.TaskNeedsInput, events.TaskNeedsInputData{TaskID: "t1", Question: "¿Sigo?"}))
 	if views, _ := b.views(words("es")); len(views) != 1 || !views[0].EndsAt.IsZero() {
 		t.Errorf("a waiting task counts down: %+v", views)

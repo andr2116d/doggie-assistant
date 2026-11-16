@@ -117,6 +117,30 @@ func TestBuildNextTellsWhatDOGGIESaidItself(t *testing.T) {
 	}
 }
 
+// What is new tells every turn DOGGIE took alone since the LLM's last one,
+// oldest first and with its time, after that turn's own replies.
+func TestBuildNextTellsTheTurnsTheLLMTookNoPartIn(t *testing.T) {
+	warned := Turn{At: at(1), Inputs: []Input{said(1, "hola")}, Replies: []string{"Hola.", "Queda poco."}, Own: 1}
+	tea := Turn{At: at(2), Replies: []string{"Se acabó: té."}, Own: 1, Fixed: true}
+	rice := Turn{At: at(3), Replies: []string{"Se acabó: arroz."}, Own: 1, Fixed: true}
+	c := Context{Now: at(5), MaxTurns: 20, History: []Turn{tea, warned, tea, rice}, Inputs: []Input{said(5, "gracias")}}
+	want := "</world>\n\n<told>\n<reply>Queda poco.</reply>\n" +
+		"<reply at=\"" + c.clock().stamp(at(2)) + "\">Se acabó: té.</reply>\n" +
+		"<reply at=\"" + c.clock().stamp(at(3)) + "\">Se acabó: arroz.</reply>\n</told>\n\n<input>\n"
+	if next := BuildNext(c); !strings.Contains(next, want) {
+		t.Errorf("what is new:\n%s\nwant:\n%s", next, want)
+	}
+	// With nothing but such turns, all are told.
+	c.History = []Turn{tea, rice}
+	if next := BuildNext(c); strings.Count(next, "<reply at=") != 2 {
+		t.Errorf("what is new:\n%s\nwant both turns", next)
+	}
+	c.History = nil
+	if next := BuildNext(c); strings.Contains(next, "<told>") {
+		t.Errorf("what is new tells something with no history:\n%s", next)
+	}
+}
+
 // A running task that told when it ends says how long it has left: the
 // clock of the message only tells the minute.
 func TestBuildTellsHowLongATaskHasLeft(t *testing.T) {

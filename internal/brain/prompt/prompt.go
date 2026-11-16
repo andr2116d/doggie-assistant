@@ -7,7 +7,7 @@
 //	<input>         what just happened: what the user said and task events
 //
 // An LLM that already holds the conversation gets, in its place, <told>:
-// what DOGGIE said itself since.
+// what DOGGIE said itself since, in the turns that LLM took no part in.
 //
 // v0 keeps it simple: no memory, no summaries, and budgets by count and
 // size. Every dynamic text is escaped, so nothing can forge the structure,
@@ -67,6 +67,9 @@ type Turn struct {
 	// Own is how many of the last Replies DOGGIE wrote itself, once the
 	// LLM had ended the turn.
 	Own int
+	// Fixed marks a turn the LLM took no part in: DOGGIE told its inputs
+	// itself.
+	Fixed bool
 }
 
 // Action is a tool the LLM called in a turn.
@@ -129,23 +132,37 @@ func BuildNext(c Context) string {
 	clk := c.clock()
 	var b strings.Builder
 	writeWorld(&b, c, clk)
-	if n := len(c.History); n > 0 {
-		writeTold(&b, c.History[n-1])
-	}
+	writeTold(&b, c.History, clk)
 	writeInputs(&b, c.Inputs, clk)
 	return b.String()
 }
 
-// writeTold writes the replies of t that DOGGIE wrote itself, if any.
-func writeTold(b *strings.Builder, t Turn) {
-	own := t.Replies[max(len(t.Replies)-max(t.Own, 0), 0):]
-	if len(own) == 0 {
+// writeTold writes what DOGGIE said itself since the LLM last wrote: the
+// own replies of the last turn the LLM took part in, and the turns after
+// it, which have their time.
+func writeTold(b *strings.Builder, history []Turn, clk clock) {
+	first := len(history)
+	for first > 0 {
+		first--
+		if !history[first].Fixed {
+			break
+		}
+	}
+	var told strings.Builder
+	for _, t := range history[first:] {
+		at := ""
+		if t.Fixed {
+			at = " at=\"" + clk.stamp(t.At) + "\""
+		}
+		for _, r := range t.Replies[max(len(t.Replies)-max(t.Own, 0), 0):] {
+			fmt.Fprintf(&told, "<reply%s>%s</reply>\n", at, esc(cut(r, maxHistoryText)))
+		}
+	}
+	if told.Len() == 0 {
 		return
 	}
 	b.WriteString("\n<told>\n")
-	for _, r := range own {
-		fmt.Fprintf(b, "<reply>%s</reply>\n", esc(cut(r, maxHistoryText)))
-	}
+	b.WriteString(told.String())
 	b.WriteString("</told>\n")
 }
 

@@ -142,6 +142,16 @@ func (t *Task) Expect(ctx context.Context, message string, endsAt time.Time) err
 	return err
 }
 
+// Pause reports that the task is paused with left to go once it goes on.
+// Whoever shows the task shows that time standing still; Expect tells when
+// it goes on.
+func (t *Task) Pause(ctx context.Context, left time.Duration) error {
+	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
+		TaskID: t.ID, PausedS: max(1, int((left+time.Second-1)/time.Second)),
+	})
+	return err
+}
+
 // Ask pauses the task until its question is answered, and returns the
 // answer. It fails when ctx is cancelled first.
 func (t *Task) Ask(ctx context.Context, question string, options ...string) (string, error) {

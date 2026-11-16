@@ -40,7 +40,9 @@ func TestTransitions(t *testing.T) {
 	}
 	actions := []action{
 		{"start", func(tk *Task, now time.Time) error { return tk.Start(now) }},
-		{"progress", func(tk *Task, now time.Time) error { return tk.Progress("1/3", 33, time.Time{}, now) }},
+		{"progress", func(tk *Task, now time.Time) error {
+			return tk.Progress(events.TaskProgressData{Message: "1/3", Percent: 33}, now)
+		}},
 		{"ask", func(tk *Task, now time.Time) error { return tk.Ask("which?", []string{"a"}, now) }},
 		{"finish", func(tk *Task, now time.Time) error { return tk.Finish(json.RawMessage(`{}`), now) }},
 		{"fail", func(tk *Task, now time.Time) error { return tk.Fail("boom", now) }},
@@ -102,11 +104,11 @@ func TestAnswerClearsQuestion(t *testing.T) {
 
 func TestProgressClampsPercent(t *testing.T) {
 	tk := taskIn(t, events.StatusRunning)
-	tk.Progress("x", 250, time.Time{}, t0)
+	tk.Progress(events.TaskProgressData{Message: "x", Percent: 250}, t0)
 	if p := tk.Info().Percent; p != 100 {
 		t.Errorf("Percent = %d, want 100", p)
 	}
-	tk.Progress("x", -5, time.Time{}, t0)
+	tk.Progress(events.TaskProgressData{Message: "x", Percent: -5}, t0)
 	if p := tk.Info().Percent; p != 0 {
 		t.Errorf("Percent = %d, want 0", p)
 	}
@@ -123,7 +125,19 @@ func TestProgressTellsWhenTheTaskEnds(t *testing.T) {
 	if got := tk.Info().EndsAt; !got.Equal(ends) {
 		t.Errorf("EndsAt = %v, want %v", got, ends)
 	}
-	tk.Progress("no idea", 0, time.Time{}, t0)
+	// Paused, it tells how long it has left and no end; going on, the
+	// other way round.
+	if err := tk.Apply(envelope(t, events.TaskProgress.Type(), events.TaskProgressData{TaskID: "t1", PausedS: 90})); err != nil {
+		t.Fatal(err)
+	}
+	if info := tk.Info(); info.PausedS != 90 || !info.EndsAt.IsZero() || info.Status != events.StatusRunning {
+		t.Errorf("paused: %d s left until %v, %s", info.PausedS, info.EndsAt, info.Status)
+	}
+	tk.Progress(events.TaskProgressData{EndsAt: ends, PausedS: -5}, t0)
+	if info := tk.Info(); info.PausedS != 0 || !info.EndsAt.Equal(ends) {
+		t.Errorf("going on: %d s left paused, ends %v", info.PausedS, info.EndsAt)
+	}
+	tk.Progress(events.TaskProgressData{Message: "no idea", Percent: 0}, t0)
 	if got := tk.Info().EndsAt; !got.IsZero() {
 		t.Errorf("EndsAt = %v after a report that doesn't tell it", got)
 	}

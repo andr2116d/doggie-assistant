@@ -304,14 +304,16 @@ func (s *shard) reporting(ctx context.Context, worker, id string) (*task.Task, e
 func (s *shard) progress(ctx context.Context, in bus.Incoming[events.TaskProgressData, events.Ack]) {
 	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID)
 	if err == nil {
-		err = t.Progress(in.Req.Message, in.Req.Percent, in.Req.EndsAt, time.Now().UTC())
+		err = t.Progress(in.Req, time.Now().UTC())
 	}
 	if err != nil {
 		in.Fail(err)
 		return
 	}
 	info := t.Info()
-	logged := events.TaskProgressData{TaskID: info.ID, Message: info.Progress, Percent: info.Percent, EndsAt: info.EndsAt}
+	logged := events.TaskProgressData{
+		TaskID: info.ID, Message: info.Progress, Percent: info.Percent, EndsAt: info.EndsAt, PausedS: info.PausedS,
+	}
 	if info.Sensitive {
 		logged.Message, logged.Redacted = "", true
 	}

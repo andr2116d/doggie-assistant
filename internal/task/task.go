@@ -90,13 +90,15 @@ func (t *Task) Start(now time.Time) error {
 	return nil
 }
 
-// Progress records how a running task is doing, and when it expects to end
-// (zero if it doesn't know). The status does not change.
-func (t *Task) Progress(message string, percent int, endsAt, now time.Time) error {
+// Progress records how a running task is doing as p reports it: its
+// message and percent, when it expects to end, or that it is paused. The
+// status does not change.
+func (t *Task) Progress(p events.TaskProgressData, now time.Time) error {
 	if err := t.transition(events.StatusRunning, now, events.StatusRunning); err != nil {
 		return err
 	}
-	t.info.Progress, t.info.Percent, t.info.EndsAt = message, max(0, min(percent, 100)), endsAt
+	t.info.Progress, t.info.Percent = p.Message, max(0, min(p.Percent, 100))
+	t.info.EndsAt, t.info.PausedS = p.EndsAt, max(p.PausedS, 0)
 	return nil
 }
 
@@ -168,7 +170,7 @@ func (t *Task) Apply(env bus.Envelope) error {
 		if err != nil {
 			return err
 		}
-		return t.Progress(ev.Data.Message, ev.Data.Percent, ev.Data.EndsAt, now)
+		return t.Progress(ev.Data, now)
 	case events.TaskNeedsInput.Type():
 		ev, err := bus.Decode(env, events.TaskNeedsInput)
 		if err != nil {

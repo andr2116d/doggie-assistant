@@ -77,7 +77,10 @@ type TaskInfo struct {
 	Progress  string     `json:"progress,omitempty"`
 	Percent   int        `json:"percent,omitempty"`
 	// EndsAt is when a running task expects to end, if it told.
-	EndsAt   time.Time       `json:"ends_at,omitzero"`
+	EndsAt time.Time `json:"ends_at,omitzero"`
+	// PausedS is how long a paused task has left once it goes on, in
+	// seconds, or 0 if it isn't paused.
+	PausedS  int             `json:"paused_s,omitempty"`
 	Question string          `json:"question,omitempty"`
 	Options  []string        `json:"options,omitempty"`
 	Result   json.RawMessage `json:"result,omitempty"`
@@ -106,6 +109,9 @@ type TaskProgressData struct {
 	// Whoever shows the task counts down to it, so the task needn't report
 	// again as the time passes.
 	EndsAt time.Time `json:"ends_at,omitzero"`
+	// PausedS says the task is paused, and how long it has left once it
+	// goes on, in seconds. A paused task doesn't tell when it ends.
+	PausedS int `json:"paused_s,omitempty"`
 	// Redacted means the message of a sensitive task was left out of the
 	// event; task.get tells it.
 	Redacted bool `json:"redacted,omitempty"`

@@ -313,6 +313,19 @@ func TestScreenPanelCountsDown(t *testing.T) {
 	f.waitShown(t, "0:00")
 }
 
+// A paused task shows the time it has left, which doesn't move, and no bar.
+func TestScreenPanelShowsAPausedTask(t *testing.T) {
+	s, f := openScreen(t, 120, 26, ScreenOptions{})
+	s.SetTasks([]TaskView{{ID: "t1", Title: "Preparar té", Paused: 95 * time.Second, Detail: "en pausa"}}, "")
+	rows := strings.Join(f.waitShown(t, "‖ Preparar té", "1:35", "t1 · en pausa"), "\n")
+	if strings.Contains(rows, "━") {
+		t.Errorf("a paused task has a bar:\n%s", rows)
+	}
+	if _, counts := nextCount([]TaskView{{Paused: 95 * time.Second}}, time.Now()); counts {
+		t.Error("a paused task makes the panel count")
+	}
+}
+
 // The bell rings once per call, and stays out of what the screen draws.
 func TestScreenRings(t *testing.T) {
 	s, f := openScreen(t, 80, 20, ScreenOptions{})

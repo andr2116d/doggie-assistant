@@ -738,6 +738,9 @@ type TaskView struct {
 	// EndsAt is when it expects to end, if it told: the panel counts down
 	// to it, with a bar that fills from Since, when it started counting.
 	EndsAt, Since time.Time
+	// Paused is how long it has left while it is paused, or 0: the panel
+	// shows that time standing still.
+	Paused time.Duration
 }
 
 // SetTasks shows tasks in the panel, with more below them, e.g. how many
@@ -840,6 +843,8 @@ func (v *view) taskRows(w int) []cardRow {
 		}
 		right, bar := "", -1.0
 		switch {
+		case t.Paused > 0 && !t.Waiting:
+			mark, st, right = "‖", lk.muted, countdown(t.Paused)
 		case t.counting():
 			right, bar = t.left(time.Now())
 		case t.Percent > 0:

@@ -35,6 +35,7 @@ func (s *fakeScreen) Reply(id, text string)        { s.call("reply %s %s", id, t
 func (s *fakeScreen) Said(text string)             { s.call("said %s", text) }
 func (s *fakeScreen) SaidElsewhere(l, text string) { s.call("elsewhere %s: %s", l, text) }
 func (s *fakeScreen) SetActivity(text string)      { s.call("activity %s", text) }
+func (s *fakeScreen) Ring()                        { s.call("ring") }
 func (s *fakeScreen) SetConnection(up bool, status string) {
 	s.call("online %v %s", up, status)
 }
@@ -101,6 +102,36 @@ func TestChatOnAScreen(t *testing.T) {
 	ui.waitCalls(t, "elsewhere tú, en otra ventana: desde otra ventana")
 	ui.lines <- "/nope"
 	ui.waitCalls(t, `notice  3 comando desconocido /nope; /help los muestra, y //texto dice un texto que empieza con "/"`)
+}
+
+// What asks for the user's attention rings as it shows, once; a plain
+// reply doesn't.
+func TestChatRingsOnAnAlert(t *testing.T) {
+	brains := make(chan *bus.Conn, 1)
+	client := sayEnv(t, func(ctx context.Context, c *bus.Conn, u bus.Event[events.UtteranceData]) {
+		streamReply(ctx, c, u.Data.ThreadID, u.ID, "Voy.")
+		brains <- c
+	})
+	ui := newFakeScreen()
+	runChat(t, client, ui, make(chan connState), testChatOptions())
+	ui.waitCalls(t, "online true ")
+	ui.lines <- "avísame en tres minutos"
+	brain := <-brains
+	for _, say := range []events.SpeakData{
+		{ThreadID: "terminal", Channel: "terminal", Text: "Se acabó el tiempo: té (3 min).", Alert: true},
+		{ThreadID: "otro", Channel: "terminal", Text: "No es de este chat.", Alert: true},
+		{ThreadID: "terminal", Channel: "terminal", Text: "Fin."},
+	} {
+		if _, err := bus.Publish(context.Background(), brain, events.OutSpeak, say, bus.CausedBy("ev-"+say.Text[:2])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui.waitCalls(t, "reply ev-Se#0 Se acabó el tiempo: té (3 min).", "ring", "reply ev-Fi#0 Fin.")
+	ui.cmu.Lock()
+	defer ui.cmu.Unlock()
+	if n := strings.Count(strings.Join(ui.calls, "\n"), "ring"); n != 1 {
+		t.Errorf("rang %d times, want 1:\n%s", n, strings.Join(ui.calls, "\n"))
+	}
 }
 
 func TestChatHistoryOnAScreen(t *testing.T) {

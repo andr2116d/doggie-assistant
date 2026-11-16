@@ -153,6 +153,11 @@ type activityUI interface {
 	SetActivity(text string)
 }
 
+// ringUI calls the user's attention with a sound, as a terminal's bell.
+type ringUI interface {
+	Ring()
+}
+
 // chatView prints replies on ui: as bubbles on a full screen, plain lines
 // otherwise.
 func chatView(ui chatUI) *replyView {
@@ -680,12 +685,16 @@ func (c *chatState) fresh(env bus.Meta) bool {
 	return true
 }
 
-// speak shows a whole block of this thread. It reports whether it did.
+// speak shows a whole block of this thread, ringing if it asks for the
+// user's attention. It reports whether it did.
 func (c *chatState) speak(ev bus.Event[events.SpeakData]) bool {
 	if ev.Data.ThreadID != c.o.thread || !c.fresh(ev.Meta) {
 		return false
 	}
 	c.view.block(blockKey{ev.CausedBy, ev.Data.Block}, ev.Data.Text)
+	if r, ok := c.ui.(ringUI); ok && ev.Data.Alert {
+		r.Ring()
+	}
 	return true
 }
 

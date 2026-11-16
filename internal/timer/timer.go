@@ -1,13 +1,16 @@
 // Package timer provides the timer task kind:
 //
 //	timer {"seconds": N, "label": "..."}
+//	timer {"at": "HH:MM", "label": "..."}
 //
-// counts N seconds from the moment the task was asked for, and ends. The
-// task tells when it will end, so whoever shows it counts down alone.
+// counts N seconds from the moment the task was asked for, or waits for
+// the next time the owner's clock shows HH:MM, and ends. The task tells
+// when it will end, so whoever shows it counts down alone.
 package timer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -31,11 +34,13 @@ type Timer struct {
 	second time.Duration // one second of a timer
 	check  time.Duration
 	now    func() time.Time
+	// loc is the owner's time zone, where a time of day is read.
+	loc *time.Location
 }
 
 // New returns the timer worker.
 func New(conn *bus.Conn, log *slog.Logger) *Timer {
-	return &Timer{conn: conn, log: log, second: time.Second, check: clockCheck, now: time.Now}
+	return &Timer{conn: conn, log: log, second: time.Second, check: clockCheck, now: time.Now, loc: time.Local}
 }
 
 // Name implements supervisor.Component.
@@ -52,15 +57,14 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 	if err := task.Input(&in); err != nil {
 		return nil, err
 	}
-	// Compare in seconds: converting a huge value to a Duration overflows.
-	if max := int(events.MaxTimer / time.Second); in.Seconds < 1 || in.Seconds > max {
-		return nil, fmt.Errorf("seconds must be between 1 and %d", max)
-	}
 	if utf8.RuneCountInString(in.Label) > events.MaxTimerLabel {
 		return nil, fmt.Errorf("label must be at most %d characters", events.MaxTimerLabel)
 	}
 	// From when it was asked for, not from when the worker got it.
-	ends := task.CreatedAt.Add(time.Duration(in.Seconds) * t.second)
+	ends, err := t.end(&in, task.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
 	if err := task.Expect(ctx, "", ends); err != nil {
 		return nil, err
 	}
@@ -78,4 +82,41 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 		}
 		wait.Reset(min(left, t.check))
 	}
+}
+
+// end is when a timer asked for at the time from ends. For a time of day,
+// it also sets in.Seconds to how long that is.
+func (t *Timer) end(in *events.TimerResult, from time.Time) (time.Time, error) {
+	max := int(events.MaxTimer / time.Second)
+	switch {
+	case in.At != "" && in.Seconds != 0:
+		return time.Time{}, errors.New("give seconds or at, not both")
+	case in.At != "":
+		hour, minute, ok := events.ParseClock(in.At)
+		if !ok {
+			return time.Time{}, fmt.Errorf("at must be a time of day like 19:30, not %q", in.At)
+		}
+		ends := nextClock(from.In(t.loc), hour, minute)
+		// A time the clock has just shown is a whole day away, more than a
+		// timer may count; so can be any on a day the clocks go back.
+		if in.Seconds = int((ends.Sub(from) + time.Second - 1) / time.Second); in.Seconds > max {
+			return time.Time{}, fmt.Errorf("%s is too far away: a timer waits %s at most", in.At, events.MaxTimer)
+		}
+		return ends, nil
+	// Compare in seconds: converting a huge value to a Duration overflows.
+	case in.Seconds < 1 || in.Seconds > max:
+		return time.Time{}, fmt.Errorf("seconds must be between 1 and %d", max)
+	}
+	return from.Add(time.Duration(in.Seconds) * t.second), nil
+}
+
+// nextClock is the first time after from, in from's time zone, that the
+// clock shows hour:minute.
+func nextClock(from time.Time, hour, minute int) time.Time {
+	y, m, d := from.Date()
+	at := time.Date(y, m, d, hour, minute, 0, 0, from.Location())
+	if !at.After(from) {
+		at = time.Date(y, m, d+1, hour, minute, 0, 0, from.Location())
+	}
+	return at
 }

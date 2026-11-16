@@ -3,6 +3,8 @@ package events
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -72,19 +74,22 @@ var (
 // out.
 const MaxTimer = 24*time.Hour - time.Minute
 
-// KindTimer counts a time down and ends when it is over.
+// KindTimer counts a time down, or waits for a time of day, and ends when
+// it comes.
 var KindTimer = TaskKind{
 	Name: "timer",
-	Description: "Count a time down and let the user know when it is over: a kitchen timer, \"tell me in ten minutes\". " +
-		"Give it a label, in the user's words, when they say what it is for.",
+	Description: "Let the user know when a time is over or a time of day comes: a kitchen timer, \"tell me in ten minutes\", " +
+		"\"tell me at half past seven\". Give it either seconds or at, never both, and a label, in the user's words, " +
+		"when they say what it is for.",
 	Risk: RiskAct,
 	InputSchema: json.RawMessage(fmt.Sprintf(`{
 		"type": "object",
 		"properties": {
 			"seconds": {"type": "integer", "minimum": 1, "maximum": %d, "description": "How long to count."},
+			"at": {"type": "string", "pattern": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$", "description": "The time of day to wait for, in the user's time zone and 24 hours, e.g. \"19:30\": the next time the clock shows it."},
 			"label": {"type": "string", "maxLength": %d, "description": "What the timer is for, e.g. \"tea\"."}
 		},
-		"required": ["seconds"],
+		"oneOf": [{"required": ["seconds"]}, {"required": ["at"]}],
 		"additionalProperties": false
 	}`, int(MaxTimer/time.Second), MaxTimerLabel)),
 	Timeout: 24 * time.Hour,
@@ -93,11 +98,27 @@ var KindTimer = TaskKind{
 // MaxTimerLabel bounds a timer's label, in characters.
 const MaxTimerLabel = 80
 
-// TimerResult is what a timer that ended tells: how long it counted and
-// what for.
+// TimerResult is what a timer that ended tells: how long it counted, the
+// time of day it waited for, if it did, and what for.
 type TimerResult struct {
 	Seconds int    `json:"seconds"`
+	At      string `json:"at,omitempty"`
 	Label   string `json:"label,omitempty"`
+}
+
+// ParseClock reads a time of day as a timer takes it, "H:MM" or "HH:MM" in
+// 24 hours.
+func ParseClock(s string) (hour, minute int, ok bool) {
+	h, m, found := strings.Cut(s, ":")
+	if !found || len(h) < 1 || len(h) > 2 || len(m) != 2 {
+		return 0, 0, false
+	}
+	hour, errH := strconv.Atoi(h)
+	minute, errM := strconv.Atoi(m)
+	if errH != nil || errM != nil || hour < 0 || hour > 23 || minute < 0 || minute > 59 || strings.ContainsAny(s, "+- ") {
+		return 0, 0, false
+	}
+	return hour, minute, true
 }
 
 // TaskKinds returns the task kinds the brain may start.

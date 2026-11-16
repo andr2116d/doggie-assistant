@@ -31,6 +31,9 @@ type TaskKind struct {
 	Risk        Risk
 	// InputSchema is the JSON Schema of the task's input.
 	InputSchema json.RawMessage
+	// Instructions is the JSON Schema of what a running task of this kind
+	// can be told to do (InstructTask). Nil if it takes no instructions.
+	Instructions json.RawMessage
 	// Timeout is how long a task of this kind may take, in whole seconds.
 	// Zero leaves it to the task manager's default.
 	Timeout time.Duration
@@ -92,6 +95,14 @@ var KindTimer = TaskKind{
 		"oneOf": [{"required": ["seconds"]}, {"required": ["at"]}],
 		"additionalProperties": false
 	}`, int(MaxTimer/time.Second), MaxTimerLabel)),
+	Instructions: json.RawMessage(fmt.Sprintf(`{
+		"type": "object",
+		"properties": {
+			"add_seconds": {"type": "integer", "minimum": %d, "maximum": %d, "description": "Seconds to add to the time it has left; negative to take time off."}
+		},
+		"required": ["add_seconds"],
+		"additionalProperties": false
+	}`, -int(MaxTimer/time.Second), int(MaxTimer/time.Second))),
 	Timeout: 24 * time.Hour,
 }
 

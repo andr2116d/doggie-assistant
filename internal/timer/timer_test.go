@@ -229,3 +229,109 @@ func TestNextClock(t *testing.T) {
 		t.Errorf("nextClock across a month = %v", got)
 	}
 }
+
+func instruct(c *bus.Conn, id, instruction string) error {
+	_, err := bus.Request(context.Background(), c, events.InstructTask, events.TaskInstruction{TaskID: id, Instruction: json.RawMessage(instruction)})
+	return err
+}
+
+// A running timer is given more time and less, tells its new end at once,
+// and ends then with the time it counted in all.
+func TestTimerIsGivenMoreAndLessTime(t *testing.T) {
+	var ahead atomic.Int64
+	c := setup(t, func(tm *Timer) {
+		tm.check = 5 * time.Millisecond
+		tm.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	})
+	id := start(t, c, `{"seconds":3600,"label":"pan"}`)
+	created := waitFor(t, c, id, "telling its end", func(info events.TaskInfo) bool { return !info.EndsAt.IsZero() }).CreatedAt
+	for _, step := range []struct {
+		add  string
+		want time.Duration
+	}{{`{"add_seconds":600}`, 4200 * time.Second}, {`{"add_seconds":-1200}`, 3000 * time.Second}} {
+		if err := instruct(c, id, step.add); err != nil {
+			t.Fatalf("%s: %v", step.add, err)
+		}
+		// Already told when the instruction is answered.
+		if info := get(t, c, id); !info.EndsAt.Equal(created.Add(step.want)) || info.Status != events.StatusRunning {
+			t.Fatalf("%s: the timer is %s and ends %s after it started, want %s", step.add, info.Status, info.EndsAt.Sub(created), step.want)
+		}
+	}
+	ahead.Store(int64(2999 * time.Second))
+	time.Sleep(20 * time.Millisecond)
+	if info := get(t, c, id); info.Status != events.StatusRunning {
+		t.Fatalf("the timer is %s before its new end", info.Status)
+	}
+	ahead.Store(int64(3001 * time.Second))
+	info := waitFor(t, c, id, "done", is(events.StatusDone))
+	if string(info.Result) != `{"seconds":3000,"label":"pan"}` {
+		t.Errorf("Result = %s", info.Result)
+	}
+	if err := instruct(c, id, `{"add_seconds":60}`); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Errorf("a timer that ended took an instruction: %v", err)
+	}
+}
+
+// An instruction a timer can't follow is refused with its reason, and
+// leaves the timer as it was.
+func TestTimerRefusesWhatItCannotFollow(t *testing.T) {
+	c := setup(t, func(*Timer) {})
+	id := start(t, c, `{"seconds":3600}`)
+	before := waitFor(t, c, id, "telling its end", func(info events.TaskInfo) bool { return !info.EndsAt.IsZero() })
+	for instruction, want := range map[string]string{
+		`{"add_seconds":0}`:                   "add_seconds must be",
+		`{"add_seconds":-3600}`:               "has only",
+		`{"add_seconds":-86340}`:              "has only",
+		`{"add_seconds":82741}`:               "at most",
+		`{"add_seconds":9000000000000000000}`: "",
+		`{"add_seconds":"x"}`:                 "invalid instruction",
+		`{"minutes":5}`:                       "add_seconds must be",
+		`[1]`:                                 "invalid instruction",
+		`null`:                                "add_seconds must be",
+		`"` + strings.Repeat("x", events.MaxInstruction) + `"`: "too long",
+	} {
+		if err := instruct(c, id, instruction); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%.40s: %v, want it refused with %q", instruction, err, want)
+		}
+	}
+	if err := instruct(c, "t999", `{"add_seconds":60}`); err == nil {
+		t.Error("an unknown task took an instruction")
+	}
+	if after := get(t, c, id); !after.EndsAt.Equal(before.EndsAt) || after.Status != events.StatusRunning {
+		t.Errorf("a refused instruction changed the timer: %s until %v, was until %v", after.Status, after.EndsAt, before.EndsAt)
+	}
+	// The longest it may still count is fine.
+	if err := instruct(c, id, `{"add_seconds":82740}`); err != nil {
+		t.Errorf("up to the longest timer: %v", err)
+	}
+}
+
+// A timer for a time of day that is moved no longer ends at that time, and
+// doesn't say it did.
+func TestMovedTimeOfDayIsATimeCounted(t *testing.T) {
+	var ahead atomic.Int64
+	zone := time.FixedZone("-05", -5*3600)
+	c := setup(t, func(tm *Timer) {
+		tm.check, tm.loc = 5*time.Millisecond, zone
+		tm.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	})
+	target := time.Now().In(zone).Add(2 * time.Hour).Truncate(time.Minute)
+	id := start(t, c, `{"at":"`+target.Format("15:04")+`"}`)
+	waitFor(t, c, id, "telling its end", func(info events.TaskInfo) bool { return !info.EndsAt.IsZero() })
+	if err := instruct(c, id, `{"add_seconds":300}`); err != nil {
+		t.Fatal(err)
+	}
+	if info := get(t, c, id); !info.EndsAt.Equal(target.Add(5 * time.Minute)) {
+		t.Fatalf("the timer ends at %v, want %v", info.EndsAt, target.Add(5*time.Minute))
+	}
+	ahead.Store(int64(3 * time.Hour))
+	info := waitFor(t, c, id, "done", is(events.StatusDone))
+	var r events.TimerResult
+	if err := json.Unmarshal(info.Result, &r); err != nil {
+		t.Fatal(err)
+	}
+	want := int((target.Sub(info.CreatedAt)+time.Second-1)/time.Second) + 300
+	if r.At != "" || r.Seconds != want {
+		t.Errorf("Result = %+v, want %d seconds and no time of day", r, want)
+	}
+}

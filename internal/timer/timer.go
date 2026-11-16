@@ -5,7 +5,10 @@
 //
 // counts N seconds from the moment the task was asked for, or waits for
 // the next time the owner's clock shows HH:MM, and ends. The task tells
-// when it will end, so whoever shows it counts down alone.
+// when it will end, so whoever shows it counts down alone. While it runs it
+// can be told to count longer or shorter:
+//
+//	{"add_seconds": N}
 package timer
 
 import (
@@ -74,6 +77,19 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case told := <-task.Instructions():
+			moved, err := t.move(told, &in, ends)
+			if err != nil {
+				told.Refuse(err)
+				continue
+			}
+			// Told before the sender hears it was done: it looks next.
+			if err := task.Expect(ctx, "", moved); err != nil {
+				told.Refuse(err)
+				return nil, err
+			}
+			ends = moved
+			told.Done()
 		case <-wait.C:
 		}
 		left := ends.Sub(t.now())
@@ -82,6 +98,32 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 		}
 		wait.Reset(min(left, t.check))
 	}
+}
+
+// move follows an instruction to give a timer more or less time: it
+// returns its new end and updates in, which no longer waits for a time of
+// day. It fails if the timer would be over already or count too long.
+func (t *Timer) move(told worker.Instruction, in *events.TimerResult, ends time.Time) (time.Time, error) {
+	var how struct {
+		AddSeconds int `json:"add_seconds"`
+	}
+	if err := told.Decode(&how); err != nil {
+		return time.Time{}, err
+	}
+	// Compare in seconds: converting a huge value to a Duration overflows.
+	max := int(events.MaxTimer / time.Second)
+	if how.AddSeconds == 0 || how.AddSeconds < -max || how.AddSeconds > max {
+		return time.Time{}, fmt.Errorf("add_seconds must be between %d and %d, and not 0", -max, max)
+	}
+	moved := ends.Add(time.Duration(how.AddSeconds) * t.second)
+	if left := ends.Sub(t.now()); !moved.After(t.now()) {
+		return time.Time{}, fmt.Errorf("the timer has only %s left: cancel it to end it now", left.Round(time.Second))
+	}
+	if in.Seconds+how.AddSeconds > max {
+		return time.Time{}, fmt.Errorf("a timer counts %s at most from when it was started", events.MaxTimer)
+	}
+	in.Seconds, in.At = in.Seconds+how.AddSeconds, ""
+	return moved, nil
 }
 
 // end is when a timer asked for at the time from ends. For a time of day,

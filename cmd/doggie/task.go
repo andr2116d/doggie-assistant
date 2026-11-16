@@ -24,6 +24,7 @@ const taskUsage = `Usage:
   doggie task get <id>
   doggie task cancel [-reason text] [-channel terminal] <id>
   doggie task answer <id> <answer...>
+  doggie task instruct <id> <instruction-json>
 
 All subcommands also take -config, -server and -ca (see "doggie events -h").
 `
@@ -79,7 +80,7 @@ func parseTask(sub string, args []string) ([]string, taskOptions, clientFlags, e
 	case "cancel":
 		flags.StringVar(&o.reason, "reason", "", "why the task is cancelled")
 		flags.StringVar(&o.channel, "channel", "terminal", "channel the person cancelling it is on")
-	case "get", "answer":
+	case "get", "answer", "instruct":
 	default:
 		return nil, o, client, fmt.Errorf("unknown task subcommand %q (see \"doggie task help\")", sub)
 	}
@@ -166,6 +167,18 @@ func taskSub(ctx context.Context, conn *bus.Conn, w io.Writer, sub string, args 
 			return err
 		}
 		fmt.Fprintf(w, "answered %s\n", args[0])
+
+	case "instruct":
+		if len(args) != 2 {
+			return errors.New("usage: doggie task instruct <id> <instruction-json>")
+		}
+		if !json.Valid([]byte(args[1])) {
+			return fmt.Errorf("the instruction must be valid JSON, got %s", args[1])
+		}
+		if _, err := bus.Request(ctx, conn, events.InstructTask, events.TaskInstruction{TaskID: args[0], Instruction: json.RawMessage(args[1])}); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "instructed %s\n", args[0])
 
 	default:
 		return fmt.Errorf("unknown task subcommand %q", sub)

@@ -123,6 +123,48 @@ func TestTaskCLIFlow(t *testing.T) {
 	}
 }
 
+// A running timer is told to count longer; a task that takes no
+// instructions says so.
+func TestTaskCLIInstruct(t *testing.T) {
+	c := taskEnv(t)
+	waitForWorker(t, c)
+	var id string
+	// The timer worker may not be ready yet.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		out, err := sub(t, c, "start", []string{"timer", `{"seconds":3600}`}, taskOptions{})
+		if id = strings.TrimSpace(out); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timer worker not ready: %v", err)
+		}
+	}
+	waitStatus(t, c, id, events.StatusRunning)
+	before, _ := bus.Request(context.Background(), c, events.GetTask, events.TaskRef{TaskID: id})
+	if out, err := sub(t, c, "instruct", []string{id, `{"add_seconds":600}`}, taskOptions{}); err != nil || !strings.Contains(out, "instructed "+id) {
+		t.Fatalf("instruct: %q, %v", out, err)
+	}
+	after, _ := bus.Request(context.Background(), c, events.GetTask, events.TaskRef{TaskID: id})
+	if want := before.CreatedAt.Add(4200 * time.Second); !after.EndsAt.Equal(want) {
+		t.Errorf("the timer ends at %v, want %v", after.EndsAt, want)
+	}
+	for _, args := range [][]string{{id}, {id, `{"add_seconds":`}, {id, `{}`, "extra"}} {
+		if _, err := sub(t, c, "instruct", args, taskOptions{}); err == nil {
+			t.Errorf("instruct %q: no error", args)
+		}
+	}
+
+	out, err := sub(t, c, "start", []string{"demo.sleep", `{"seconds":30}`}, taskOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep := strings.TrimSpace(out)
+	waitStatus(t, c, sleep, events.StatusRunning)
+	if _, err := sub(t, c, "instruct", []string{sleep, `{"add_seconds":600}`}, taskOptions{}); err == nil || !strings.Contains(err.Error(), "takes no instructions") {
+		t.Errorf("a demo.sleep task took an instruction: %v", err)
+	}
+}
+
 func TestTaskCLICancel(t *testing.T) {
 	c := taskEnv(t)
 	waitForWorker(t, c)

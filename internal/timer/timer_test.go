@@ -335,3 +335,58 @@ func TestMovedTimeOfDayIsATimeCounted(t *testing.T) {
 		t.Errorf("Result = %+v, want %d seconds and no time of day", r, want)
 	}
 }
+
+// A paused timer keeps the time it had left however long the pause lasts,
+// tells it, and goes on from there.
+func TestTimerPausesAndGoesOn(t *testing.T) {
+	var ahead atomic.Int64
+	c := setup(t, func(tm *Timer) {
+		tm.check = 5 * time.Millisecond
+		tm.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	})
+	id := start(t, c, `{"seconds":3600,"label":"pan"}`)
+	waitFor(t, c, id, "telling its end", func(info events.TaskInfo) bool { return !info.EndsAt.IsZero() })
+	ahead.Store(int64(600 * time.Second))
+	if err := instruct(c, id, `{"pause":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if info := get(t, c, id); info.PausedS < 2995 || info.PausedS > 3000 || !info.EndsAt.IsZero() || info.Status != events.StatusRunning {
+		t.Fatalf("paused: %s with %d s left until %v, want some 3000 s and no end", info.Status, info.PausedS, info.EndsAt)
+	}
+	if err := instruct(c, id, `{"pause":true}`); err == nil || !strings.Contains(err.Error(), "already paused") {
+		t.Errorf("paused twice: %v", err)
+	}
+	// The clock runs past its old end: it doesn't.
+	ahead.Store(int64(5 * time.Hour))
+	time.Sleep(30 * time.Millisecond)
+	if info := get(t, c, id); info.Status != events.StatusRunning {
+		t.Fatalf("the timer is %s while paused", info.Status)
+	}
+	// Time taken off while paused comes off what is left.
+	if err := instruct(c, id, `{"add_seconds":-1000}`); err != nil {
+		t.Fatal(err)
+	}
+	if info := get(t, c, id); info.PausedS < 1995 || info.PausedS > 2000 {
+		t.Fatalf("paused with %d s left after taking 1000 off, want some 2000", info.PausedS)
+	}
+	if err := instruct(c, id, `{"add_seconds":-2000}`); err == nil || !strings.Contains(err.Error(), "has only") {
+		t.Errorf("more taken off than is left: %v", err)
+	}
+
+	resumed := time.Now().Add(5 * time.Hour)
+	if err := instruct(c, id, `{"resume":true}`); err != nil {
+		t.Fatal(err)
+	}
+	info := get(t, c, id)
+	if left := info.EndsAt.Sub(resumed); info.PausedS != 0 || left < 1990*time.Second || left > 2001*time.Second {
+		t.Fatalf("going on: %d s left paused, ends in %s, want in some 2000 s", info.PausedS, left)
+	}
+	if err := instruct(c, id, `{"resume":true}`); err == nil || !strings.Contains(err.Error(), "not paused") {
+		t.Errorf("resumed twice: %v", err)
+	}
+	ahead.Store(int64(5*time.Hour + 2001*time.Second))
+	info = waitFor(t, c, id, "done", is(events.StatusDone))
+	if string(info.Result) != `{"seconds":2600,"label":"pan"}` {
+		t.Errorf("Result = %s, want the time it counted, without the pause", info.Result)
+	}
+}

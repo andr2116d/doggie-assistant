@@ -98,9 +98,12 @@ var KindTimer = TaskKind{
 	Instructions: json.RawMessage(fmt.Sprintf(`{
 		"type": "object",
 		"properties": {
-			"add_seconds": {"type": "integer", "minimum": %d, "maximum": %d, "description": "Seconds to add to the time it has left; negative to take time off."}
+			"add_seconds": {"type": "integer", "minimum": %d, "maximum": %d, "description": "Seconds to add to the time it has left; negative to take time off."},
+			"pause": {"enum": [true], "description": "Stop counting, keeping the time it has left."},
+			"resume": {"enum": [true], "description": "Go on counting after a pause."}
 		},
-		"required": ["add_seconds"],
+		"minProperties": 1,
+		"maxProperties": 1,
 		"additionalProperties": false
 	}`, -int(MaxTimer/time.Second), int(MaxTimer/time.Second))),
 	Timeout: 24 * time.Hour,

@@ -6,9 +6,11 @@
 // counts N seconds from the moment the task was asked for, or waits for
 // the next time the owner's clock shows HH:MM, and ends. The task tells
 // when it will end, so whoever shows it counts down alone. While it runs it
-// can be told to count longer or shorter:
+// can be told to count longer or shorter, to pause and to go on:
 //
 //	{"add_seconds": N}
+//	{"pause": true}
+//	{"resume": true}
 package timer
 
 import (
@@ -71,6 +73,7 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 	if err := task.Expect(ctx, "", ends); err != nil {
 		return nil, err
 	}
+	c := &count{timer: t, in: &in, ends: ends}
 	wait := time.NewTimer(0)
 	defer wait.Stop()
 	for {
@@ -78,21 +81,22 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case told := <-task.Instructions():
-			moved, err := t.move(told, &in, ends)
-			if err != nil {
+			if err := c.follow(ctx, task, told); err != nil {
 				told.Refuse(err)
+				// One the manager didn't take means the task is over.
+				if ctx.Err() != nil || errors.Is(err, errNotTold) {
+					return nil, err
+				}
 				continue
 			}
-			// Told before the sender hears it was done: it looks next.
-			if err := task.Expect(ctx, "", moved); err != nil {
-				told.Refuse(err)
-				return nil, err
-			}
-			ends = moved
 			told.Done()
 		case <-wait.C:
 		}
-		left := ends.Sub(t.now())
+		if c.paused > 0 {
+			wait.Stop()
+			continue
+		}
+		left := c.ends.Sub(t.now())
 		if left <= 0 {
 			return in, nil
 		}
@@ -100,30 +104,94 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 	}
 }
 
-// move follows an instruction to give a timer more or less time: it
-// returns its new end and updates in, which no longer waits for a time of
-// day. It fails if the timer would be over already or count too long.
-func (t *Timer) move(told worker.Instruction, in *events.TimerResult, ends time.Time) (time.Time, error) {
+// count is a timer as it runs: counting until ends, or paused with some
+// time left.
+type count struct {
+	timer *Timer
+	// in is what the timer tells when it ends.
+	in   *events.TimerResult
+	ends time.Time
+	// paused is the time left while the timer is paused, or 0.
+	paused time.Duration
+}
+
+// errNotTold means the task manager didn't take the timer's new state.
+var errNotTold = errors.New("the task manager did not take the change")
+
+// follow does what an instruction says: give the timer more or less time,
+// pause it or let it go on. It tells the task's new state before it
+// returns, so whoever sent the instruction sees it done. An instruction
+// it can't follow leaves the timer as it was.
+func (c *count) follow(ctx context.Context, task *worker.Task, told worker.Instruction) error {
 	var how struct {
-		AddSeconds int `json:"add_seconds"`
+		AddSeconds int  `json:"add_seconds"`
+		Pause      bool `json:"pause"`
+		Resume     bool `json:"resume"`
 	}
 	if err := told.Decode(&how); err != nil {
-		return time.Time{}, err
+		return err
 	}
+	now := c.timer.now()
+	next, result := *c, *c.in
+	switch {
+	case how.Pause && c.paused > 0:
+		return errors.New("the timer is already paused")
+	case how.Pause:
+		if next.paused = c.ends.Sub(now); next.paused <= 0 {
+			return errors.New("the timer is over")
+		}
+	case how.Resume && c.paused == 0:
+		return errors.New("the timer is not paused")
+	case how.Resume:
+		// In UTC, as every other time of a task.
+		next.ends, next.paused = now.Add(c.paused).UTC(), 0
+	default:
+		seconds, err := c.add(how.AddSeconds, now)
+		if err != nil {
+			return err
+		}
+		add := time.Duration(how.AddSeconds) * c.timer.second
+		if c.paused > 0 {
+			next.paused += add
+		} else {
+			next.ends = c.ends.Add(add)
+		}
+		// It no longer ends at the time of day it waited for, if it did.
+		result.Seconds, result.At = seconds, ""
+	}
+	var err error
+	if next.paused > 0 {
+		err = task.Pause(ctx, next.paused)
+	} else {
+		err = task.Expect(ctx, "", next.ends)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", errNotTold, err)
+	}
+	c.ends, c.paused, *c.in = next.ends, next.paused, result
+	return nil
+}
+
+// add checks that the timer can be given seconds more, or less if
+// negative, and returns how long it will have counted in all. A timer
+// can't end up over already, nor count longer than a timer may.
+func (c *count) add(seconds int, now time.Time) (int, error) {
 	// Compare in seconds: converting a huge value to a Duration overflows.
 	max := int(events.MaxTimer / time.Second)
-	if how.AddSeconds == 0 || how.AddSeconds < -max || how.AddSeconds > max {
-		return time.Time{}, fmt.Errorf("add_seconds must be between %d and %d, and not 0", -max, max)
+	if seconds == 0 || seconds < -max || seconds > max {
+		return 0, fmt.Errorf("add_seconds must be between %d and %d, and not 0", -max, max)
 	}
-	moved := ends.Add(time.Duration(how.AddSeconds) * t.second)
-	if left := ends.Sub(t.now()); !moved.After(t.now()) {
-		return time.Time{}, fmt.Errorf("the timer has only %s left: cancel it to end it now", left.Round(time.Second))
+	left := c.paused
+	if left == 0 {
+		left = c.ends.Sub(now)
 	}
-	if in.Seconds+how.AddSeconds > max {
-		return time.Time{}, fmt.Errorf("a timer counts %s at most from when it was started", events.MaxTimer)
+	if left+time.Duration(seconds)*c.timer.second <= 0 {
+		return 0, fmt.Errorf("the timer has only %s left: cancel it to end it now", left.Round(time.Second))
 	}
-	in.Seconds, in.At = in.Seconds+how.AddSeconds, ""
-	return moved, nil
+	if c.in.Seconds+seconds > max {
+		return 0, fmt.Errorf("a timer counts %s at most from when it was started", events.MaxTimer)
+	}
+	return c.in.Seconds + seconds, nil
 }
 
 // end is when a timer asked for at the time from ends. For a time of day,

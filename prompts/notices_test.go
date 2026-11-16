@@ -68,3 +68,22 @@ func TestCalendarDays(t *testing.T) {
 		}
 	}
 }
+
+func TestTimerOver(t *testing.T) {
+	for _, tc := range []struct {
+		lang, label string
+		d           time.Duration
+		want        string
+	}{
+		{"es", "té", 3 * time.Minute, "Se acabó el tiempo: té (3 min)."},
+		{"es-419", "", 90 * time.Second, "Se acabó el tiempo: terminó tu temporizador de 1 min 30 s."},
+		{"en", "tea", 45 * time.Second, "Time's up: tea (45 s)."},
+		{"en", " ", 90 * time.Minute, "Time's up: your 1 h 30 min timer is over."},
+		{"qu", "", 2*time.Hour + 30*time.Second, "Time's up: your 2 h timer is over."},
+		{"en", "", 0, "Time's up: your 0 s timer is over."},
+	} {
+		if got := TimerOver(tc.lang, tc.label, tc.d); got != tc.want {
+			t.Errorf("TimerOver(%q, %q, %v) = %q, want %q", tc.lang, tc.label, tc.d, got, tc.want)
+		}
+	}
+}

@@ -93,3 +93,43 @@ func calendarDays(a, b time.Time) int {
 	}
 	return int(day(b).Sub(day(a)).Hours() / 24)
 }
+
+// timerOver is what DOGGIE says when a timer ends: labelled has a %s for
+// the timer's label and another for how long it counted, plain only the
+// latter.
+var timerOver = map[string]struct{ labelled, plain string }{
+	"en": {"Time's up: %s (%s).", "Time's up: your %s timer is over."},
+	"es": {"Se acabó el tiempo: %s (%s).", "Se acabó el tiempo: terminó tu temporizador de %s."},
+}
+
+// TimerOver is what DOGGIE says, in the language lang (BCP 47), when a
+// timer that counted d ends. label is what the timer was for, if it said.
+func TimerOver(lang, label string, d time.Duration) string {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	t, ok := timerOver[base]
+	if !ok {
+		t = timerOver["en"]
+	}
+	if label = strings.TrimSpace(label); label == "" {
+		return fmt.Sprintf(t.plain, span(d))
+	}
+	return fmt.Sprintf(t.labelled, label, span(d))
+}
+
+// span tells a duration in its two largest units, as "1 h 30 min", "3 min"
+// or "45 s". The units read the same in every language here.
+func span(d time.Duration) string {
+	s := int64(d.Round(time.Second) / time.Second)
+	h, m, sec := s/3600, s/60%60, s%60
+	var parts []string
+	if h > 0 {
+		parts = append(parts, fmt.Sprintf("%d h", h))
+	}
+	if m > 0 {
+		parts = append(parts, fmt.Sprintf("%d min", m))
+	}
+	if sec > 0 && h == 0 || len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("%d s", sec))
+	}
+	return strings.Join(parts, " ")
+}

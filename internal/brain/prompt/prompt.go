@@ -252,6 +252,10 @@ func status(t events.TaskInfo, now time.Time) string {
 		switch {
 		case t.PausedS > 0:
 			s += ", paused with " + timeLeft(time.Duration(t.PausedS)*time.Second)
+			// It fails at its deadline if still paused.
+			if more := t.Deadline.Sub(now); !t.Deadline.IsZero() && more > 0 {
+				s += "; it can stay paused " + span(more) + " more"
+			}
 		case !t.EndsAt.IsZero():
 			s += ", " + timeLeft(t.EndsAt.Sub(now))
 		}
@@ -264,16 +268,22 @@ func status(t events.TaskInfo, now time.Time) string {
 // the minute from there: the LLM is told, since it can't work it out from
 // a clock that only tells the minute.
 func timeLeft(d time.Duration) string {
+	if d <= 0 {
+		return "its time is over"
+	}
+	return span(d) + " left"
+}
+
+// span says how long d is, as timeLeft does, rounded up to the second.
+func span(d time.Duration) string {
 	s := int64((d + time.Second - 1) / time.Second)
 	switch h, m := s/3600, s/60%60; {
-	case s <= 0:
-		return "its time is over"
 	case h > 0:
-		return fmt.Sprintf("%d h %d min left", h, m)
+		return fmt.Sprintf("%d h %d min", h, m)
 	case m > 0:
-		return fmt.Sprintf("%d min %d s left", m, s%60)
+		return fmt.Sprintf("%d min %d s", m, s%60)
 	}
-	return fmt.Sprintf("%d s left", s)
+	return fmt.Sprintf("%d s", s)
 }
 
 // conversation renders the most recent turns that fit, oldest first.

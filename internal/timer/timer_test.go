@@ -488,3 +488,40 @@ func TestTimerTakesInstructionsFromItsStart(t *testing.T) {
 		t.Fatalf("an instruction right as it started: %v", err)
 	}
 }
+
+// instructionWait is how long the worker library waits for a timer to
+// answer an instruction.
+const instructionWait = 3 * time.Second
+
+// An instruction the timer can't tell in time leaves it as it was, as its
+// sender is told.
+func TestInstructionToldTooLateChangesNothing(t *testing.T) {
+	var calls atomic.Int64
+	var stall atomic.Bool
+	c := setup(t, func(tm *Timer) {
+		tm.check = time.Hour // the clock is read only for an instruction
+		tm.now = func() time.Time {
+			calls.Add(1)
+			if stall.CompareAndSwap(true, false) {
+				time.Sleep(instructionWait + 500*time.Millisecond)
+			}
+			return time.Now()
+		}
+	})
+	id := start(t, c, `{"seconds":3600}`)
+	before := waitFor(t, c, id, "telling its end", func(info events.TaskInfo) bool { return !info.EndsAt.IsZero() })
+	for calls.Load() == 0 { // it read the clock once as it started
+		time.Sleep(time.Millisecond)
+	}
+	stall.Store(true)
+	if err := instruct(c, id, `{"add_seconds":600}`); err == nil || !strings.Contains(err.Error(), "nothing changed") {
+		t.Fatalf("an instruction the timer took too long on: %v, want it told nothing changed", err)
+	}
+	// It goes on as it was, and still follows instructions.
+	if err := instruct(c, id, `{"add_seconds":60}`); err != nil {
+		t.Fatal(err)
+	}
+	if after := get(t, c, id); !after.EndsAt.Equal(before.EndsAt.Add(time.Minute)) {
+		t.Errorf("it ends at %v, want %v: the late change was kept", after.EndsAt, before.EndsAt.Add(time.Minute))
+	}
+}

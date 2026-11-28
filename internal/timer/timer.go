@@ -80,14 +80,8 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 			return nil, ctx.Err()
 		case told := <-instructions:
 			if err := c.follow(ctx, task, told); err != nil {
-				told.Refuse(err)
-				// One the manager didn't take means the task is over.
-				if ctx.Err() != nil || errors.Is(err, errNotTold) {
-					return nil, err
-				}
-				continue
+				return nil, err
 			}
-			told.Done()
 		case <-wait.C:
 		}
 		if c.paused > 0 {
@@ -160,42 +154,72 @@ type count struct {
 // errNotTold means the task manager didn't take the timer's new state.
 var errNotTold = errors.New("the task manager did not take the change")
 
-// follow does what an instruction says: give the timer more or less time,
-// pause it or let it go on. It tells the task's new state before it
-// returns, so whoever sent the instruction sees it done. An instruction
-// it can't follow leaves the timer as it was.
+// follow does what an instruction says and answers it: give the timer
+// more or less time, pause it or let it go on. The task's new state is
+// told within the instruction's time, so its sender sees it done; if it
+// isn't, or the sender stopped waiting, the timer stays as it was and
+// tells that again. It fails only when the task manager no longer takes
+// the timer's state: the task is over.
 func (c *count) follow(ctx context.Context, task *worker.Task, told worker.Instruction) error {
+	next, result, err := c.change(told)
+	if err != nil {
+		told.Refuse(err)
+		return nil
+	}
+	if err := next.tell(told.Context(), task, result); err != nil {
+		told.Refuse(fmt.Errorf("the timer could not tell its change: %w", err))
+		return c.retell(ctx, task)
+	}
+	if !told.Done() {
+		return c.retell(ctx, task)
+	}
+	c.ends, c.paused, *c.in = next.ends, next.paused, result
+	return nil
+}
+
+// retell tells the task manager the timer's state again, after a change it
+// may have taken was given up.
+func (c *count) retell(ctx context.Context, task *worker.Task) error {
+	if err := c.tell(ctx, task, *c.in); err != nil {
+		return fmt.Errorf("%w: %v", errNotTold, err)
+	}
+	return nil
+}
+
+// change is the timer as an instruction would leave it, and what it would
+// tell when it ends, or why it can't follow the instruction.
+func (c *count) change(told worker.Instruction) (count, events.TimerResult, error) {
 	var how struct {
 		AddSeconds int  `json:"add_seconds"`
 		Pause      bool `json:"pause"`
 		Resume     bool `json:"resume"`
 	}
 	if err := told.Decode(&how); err != nil {
-		return err
+		return count{}, events.TimerResult{}, err
 	}
 	// Only the tools check it against the schema: whatever else is told
 	// must not be left half done.
 	if (how.AddSeconds != 0 && (how.Pause || how.Resume)) || (how.Pause && how.Resume) {
-		return errors.New("give one instruction at a time: add_seconds, pause or resume")
+		return count{}, events.TimerResult{}, errors.New("give one instruction at a time: add_seconds, pause or resume")
 	}
 	now := c.timer.now()
 	next, result := *c, *c.in
 	switch {
 	case how.Pause && c.paused > 0:
-		return errors.New("the timer is already paused")
+		return count{}, events.TimerResult{}, errors.New("the timer is already paused")
 	case how.Pause:
 		if next.paused = c.ends.Sub(now); next.paused <= 0 {
-			return errors.New("the timer is over")
+			return count{}, events.TimerResult{}, errors.New("the timer is over")
 		}
 	case how.Resume && c.paused == 0:
-		return errors.New("the timer is not paused")
+		return count{}, events.TimerResult{}, errors.New("the timer is not paused")
 	case how.Resume:
 		// In UTC, as every other time of a task.
 		next.ends, next.paused = now.Add(c.paused).UTC(), 0
 	default:
 		seconds, err := c.add(how.AddSeconds, now)
 		if err != nil {
-			return err
+			return count{}, events.TimerResult{}, err
 		}
 		add := time.Duration(how.AddSeconds) * c.timer.second
 		if c.paused > 0 {
@@ -206,11 +230,7 @@ func (c *count) follow(ctx context.Context, task *worker.Task, told worker.Instr
 		// It no longer ends at the time of day it waited for, if it did.
 		result.Seconds, result.At = seconds, ""
 	}
-	if err := next.tell(ctx, task, result); err != nil {
-		return fmt.Errorf("%w: %v", errNotTold, err)
-	}
-	c.ends, c.paused, *c.in = next.ends, next.paused, result
-	return nil
+	return next, result, nil
 }
 
 // add checks that the timer can be given seconds more, or less if

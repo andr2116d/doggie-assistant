@@ -108,7 +108,11 @@ func (t *Task) Progress(p events.TaskProgressData, now time.Time) error {
 		return err
 	}
 	t.info.Progress, t.info.Percent = p.Message, max(0, min(p.Percent, 100))
-	t.info.EndsAt, t.info.PausedS, t.info.State = p.EndsAt, max(p.PausedS, 0), p.State
+	t.info.EndsAt, t.info.PausedS = p.EndsAt, max(p.PausedS, 0)
+	// A sensitive task is never picked up again, so its state has no use.
+	if !t.info.Sensitive {
+		t.info.State = p.State
+	}
 	return nil
 }
 

@@ -88,7 +88,8 @@ type TaskInfo struct {
 	// Worker is who accepted the task, as the bus knows it.
 	Worker string `json:"worker,omitempty"`
 	// State is what the task's worker asked to keep, to pick the task up
-	// from after a restart. Only the worker reads it.
+	// from after a restart. Only a run request to pick it up carries it:
+	// task.get and task.list leave it out.
 	State json.RawMessage `json:"state,omitempty"`
 	// HeartbeatMS tells the worker how often to send TaskAlive, and Claim is
 	// what it accepts the task with (see WorkerAccept). Resumed tells it the

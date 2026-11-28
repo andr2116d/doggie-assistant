@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -379,5 +380,40 @@ func TestCancelledBeforeItsAccepted(t *testing.T) {
 	}
 	if info := h.get(id); info.Status != events.StatusCancelled || info.Worker != "" {
 		t.Errorf("task = %s by %q", info.Status, info.Worker)
+	}
+}
+
+// What a worker keeps to pick its task up is for that worker only: asking
+// about the task doesn't tell it.
+func TestTaskStateIsNotShown(t *testing.T) {
+	h := newHarness(t, testOptions(), nil)
+	f := newFakeWorker(h)
+	f.serveRuns("test.keeps", func(in bus.Incoming[events.TaskInfo, events.Ack]) {
+		f.accept(in)
+		if _, err := bus.Request(f.ctx, f.conn, events.WorkerProgress.With(f.conn.Identity()), events.TaskProgressData{
+			TaskID: in.Req.ID, Message: "counting", State: json.RawMessage(`{"secret":"kept"}`),
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	id := h.mustStart(events.TaskSpec{Kind: "test.keeps"})
+	deadline := time.Now().Add(3 * time.Second)
+	for h.get(id).Progress != "counting" {
+		if time.Now().After(deadline) {
+			t.Fatal("the task never reported")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if info := h.get(id); len(info.State) > 0 {
+		t.Errorf("task.get tells the state: %s", info.State)
+	}
+	list, err := bus.Request(context.Background(), h.client, events.ListTasks, events.TaskListRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range list.Tasks {
+		if len(info.State) > 0 {
+			t.Errorf("task.list tells the state of %s: %s", info.ID, info.State)
+		}
 	}
 }

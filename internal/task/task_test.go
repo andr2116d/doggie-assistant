@@ -242,3 +242,21 @@ func TestEventTaskID(t *testing.T) {
 		t.Error("event without a task ID accepted")
 	}
 }
+
+// A task keeps the state its worker reports, to be picked up after a
+// restart; a sensitive one never is, so it keeps none.
+func TestProgressKeepsStateUnlessSensitive(t *testing.T) {
+	state := json.RawMessage(`{"left":90}`)
+	for _, sensitive := range []bool{false, true} {
+		tk := New("t1", events.TaskSpec{Kind: "test.wait", Sensitive: sensitive}, t0, t0.Add(time.Hour))
+		if err := tk.Start(t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := tk.Progress(events.TaskProgressData{State: state}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := len(tk.Info().State) > 0, !sensitive; got != want {
+			t.Errorf("sensitive %v: kept state %s, want kept %v", sensitive, tk.Info().State, want)
+		}
+	}
+}

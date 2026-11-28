@@ -114,8 +114,16 @@ func (s *shard) get(in bus.Incoming[events.TaskRef, events.TaskInfo]) {
 	if t, err := s.lookup(in.Req.TaskID); err != nil {
 		in.Fail(err)
 	} else {
-		in.Reply(t.Info())
+		in.Reply(shown(t))
 	}
+}
+
+// shown is t as anyone asking about it sees it: its state is for the
+// worker that picks it up only.
+func shown(t *task.Task) events.TaskInfo {
+	info := t.Info()
+	info.State = nil
+	return info
 }
 
 // infos returns a snapshot of the shard's tasks.
@@ -123,7 +131,7 @@ func (s *shard) infos(activeOnly bool) []events.TaskInfo {
 	var out []events.TaskInfo
 	for _, t := range s.tasks {
 		if !activeOnly || !t.Status().Terminal() {
-			out = append(out, t.Info())
+			out = append(out, shown(t))
 		}
 	}
 	return out

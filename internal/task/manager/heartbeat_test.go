@@ -95,3 +95,47 @@ func TestOthersBeatsDontKeepATaskAlive(t *testing.T) {
 		t.Errorf("Error = %q, want a heartbeat failure", info.Error)
 	}
 }
+
+// A sign of life from the old worker while a task is being picked up
+// doesn't have it offered twice: the second offer would replace the
+// first one's claim, and the first one's answer would then fail the task.
+func TestTaskBeingPickedUpIsOfferedOnce(t *testing.T) {
+	h := newHarness(t, fastBeats(), nil)
+	octx, stopOld := context.WithCancel(context.Background())
+	defer stopOld()
+	old := &fakeWorker{t: t, conn: connect(t, h.srv, "old-worker"), ctx: octx}
+	accepted := make(chan string, 1)
+	old.serveRuns(events.KindTimer.Name, func(in bus.Incoming[events.TaskInfo, events.Ack]) {
+		old.accept(in)
+		accepted <- in.Req.ID
+	})
+	id := h.mustStart(events.TaskSpec{Kind: events.KindTimer.Name, Input: []byte(`{"seconds":3600}`)})
+	recv(t, accepted, "the old worker to take the timer")
+	stopOld() // it takes no more tasks, and goes silent
+
+	// It is picked up, with no worker of its kind to take it yet; then the
+	// old worker beats once more, and goes silent again.
+	time.Sleep(400 * time.Millisecond)
+	bus.Emit(old.conn, events.TaskAlive.With(old.conn.Identity()), events.TaskAliveData{TaskID: id})
+	time.Sleep(400 * time.Millisecond)
+
+	offers := make(chan string, 8)
+	fresh := newFakeWorker(h)
+	fresh.serveRuns(events.KindTimer.Name, func(in bus.Incoming[events.TaskInfo, events.Ack]) {
+		offers <- in.Req.Claim
+		fresh.accept(in)
+		for fresh.ctx.Err() == nil {
+			bus.Emit(fresh.conn, events.TaskAlive.With(fresh.conn.Identity()), events.TaskAliveData{TaskID: in.Req.ID})
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	recv(t, offers, "the timer to be offered")
+	select {
+	case <-offers:
+		t.Fatal("the timer was offered twice")
+	case <-time.After(600 * time.Millisecond):
+	}
+	if info := h.get(id); info.Status != events.StatusRunning || info.Worker != fresh.conn.Identity() {
+		t.Fatalf("it is %s with %q (%q), want it running with the new worker", info.Status, info.Worker, info.Error)
+	}
+}

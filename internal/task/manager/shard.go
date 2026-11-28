@@ -617,9 +617,11 @@ func (s *shard) answered(ctx context.Context, in bus.Incoming[events.TaskAnswer,
 	}
 }
 
-// alive records a sign of life for an active task.
+// alive records a sign of life for an active task. One being picked up
+// lives again only once a worker takes it: a late beat of the old worker
+// would have it picked up twice.
 func (s *shard) alive(id string) {
-	if t, ok := s.tasks[id]; ok && !t.Status().Terminal() {
+	if t, ok := s.tasks[id]; ok && !t.Status().Terminal() && !s.resuming[id] {
 		s.lastBeat[id] = time.Now()
 	}
 }

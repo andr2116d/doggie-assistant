@@ -235,13 +235,13 @@ func TestTaskViewTellsTheTimeLeft(t *testing.T) {
 	if got := s.view(task, Turn{}).SecondsLeft; got != 0 {
 		t.Errorf("SecondsLeft = %d once the time is over", got)
 	}
-	task.EndsAt, task.PausedS = time.Time{}, 95
-	if v := s.view(task, Turn{}); !v.Paused || v.SecondsLeft != 95 {
-		t.Errorf("a paused task: paused %v with %d s left, want 95", v.Paused, v.SecondsLeft)
+	task.EndsAt, task.PausedS, task.Deadline = time.Time{}, 95, time.Now().Add(2*time.Hour)
+	if v := s.view(task, Turn{}); !v.Paused || v.SecondsLeft != 95 || v.MaxPauseS < 7190 || v.MaxPauseS > 7200 {
+		t.Errorf("a paused task: paused %v with %d s left, for %d s more at most; want 95 left, for 2 h", v.Paused, v.SecondsLeft, v.MaxPauseS)
 	}
 	task.Status, task.EndsAt = events.StatusDone, time.Now().Add(time.Hour)
-	if v := s.view(task, Turn{}); v.SecondsLeft != 0 || v.Paused {
-		t.Errorf("a task that ended: paused %v with %d s left", v.Paused, v.SecondsLeft)
+	if v := s.view(task, Turn{}); v.SecondsLeft != 0 || v.Paused || v.MaxPauseS != 0 {
+		t.Errorf("a task that ended: paused %v with %d s left, for %d s more", v.Paused, v.SecondsLeft, v.MaxPauseS)
 	}
 }
 

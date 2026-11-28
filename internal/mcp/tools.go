@@ -174,12 +174,15 @@ type taskView struct {
 	Percent    int    `json:"percent,omitempty"`
 	// SecondsLeft is how long a running task that told when it ends has
 	// left; if Paused, once it goes on.
-	SecondsLeft int      `json:"seconds_left,omitempty"`
-	Paused      bool     `json:"paused,omitempty"`
-	Question    string   `json:"question,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	Result      any      `json:"result,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	SecondsLeft int  `json:"seconds_left,omitempty"`
+	Paused      bool `json:"paused,omitempty"`
+	// MaxPauseS is how much longer a paused task may stay paused: it fails
+	// at its deadline.
+	MaxPauseS int      `json:"max_pause_s,omitempty"`
+	Question  string   `json:"question,omitempty"`
+	Options   []string `json:"options,omitempty"`
+	Result    any      `json:"result,omitempty"`
+	Error     string   `json:"error,omitempty"`
 	// Note explains a missing result.
 	Note string `json:"note,omitempty"`
 }
@@ -421,6 +424,9 @@ func (s *Server) view(t events.TaskInfo, turn Turn) taskView {
 	case t.Status != events.StatusRunning:
 	case t.PausedS > 0:
 		v.Paused, v.SecondsLeft = true, t.PausedS
+		if !t.Deadline.IsZero() {
+			v.MaxPauseS = int(max(time.Until(t.Deadline), 0) / time.Second)
+		}
 	case !t.EndsAt.IsZero():
 		v.SecondsLeft = int(max(time.Until(t.EndsAt), 0) / time.Second)
 	}

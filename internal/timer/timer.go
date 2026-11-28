@@ -66,6 +66,8 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 	if utf8.RuneCountInString(in.Label) > events.MaxTimerLabel {
 		return nil, fmt.Errorf("label must be at most %d characters", events.MaxTimerLabel)
 	}
+	// Before telling anything: once it runs, it can be told to change.
+	instructions := task.Instructions()
 	c, err := t.begin(ctx, task, &in)
 	if err != nil {
 		return nil, err
@@ -76,7 +78,7 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case told := <-task.Instructions():
+		case told := <-instructions:
 			if err := c.follow(ctx, task, told); err != nil {
 				told.Refuse(err)
 				// One the manager didn't take means the task is over.

@@ -469,3 +469,22 @@ func TestTimerPausesAndGoesOn(t *testing.T) {
 		t.Errorf("Result = %s, want the time it counted, without the pause", info.Result)
 	}
 }
+
+// A timer takes instructions as soon as it runs, even before it has told
+// when it ends.
+func TestTimerTakesInstructionsFromItsStart(t *testing.T) {
+	c := setup(t, func(*Timer) {})
+	running, err := bus.Subscribe(context.Background(), c, events.TaskRunning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := start(t, c, `{"seconds":3600}`)
+	for ev := range running {
+		if ev.Data.TaskID == id {
+			break
+		}
+	}
+	if err := instruct(c, id, `{"add_seconds":60}`); err != nil {
+		t.Fatalf("an instruction right as it started: %v", err)
+	}
+}

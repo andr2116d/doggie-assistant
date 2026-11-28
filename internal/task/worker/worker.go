@@ -97,14 +97,19 @@ func (t *Task) remembered() json.RawMessage {
 }
 
 // instructionWait bounds how long an instruction waits for the task to
-// take it and to answer it.
-const instructionWait = 3 * time.Second
+// take it and to answer it. A variable so tests can shrink it.
+var instructionWait = 3 * time.Second
 
 // Instruction is something a running task is told to do. The task must
-// answer it, with Done or Refuse, soon: whoever sent it is waiting.
+// answer it, with Done or Refuse, before its Context ends: whoever sent it
+// is waiting.
 type Instruction struct {
-	data  json.RawMessage
-	reply chan error
+	data json.RawMessage
+	ctx  context.Context
+	// settled is set by whichever comes first, the task's answer or the
+	// sender giving up: only one of them is ever heard.
+	settled *atomic.Bool
+	reply   chan error
 }
 
 // Decode decodes the instruction into v.
@@ -115,18 +120,26 @@ func (i Instruction) Decode(v any) error {
 	return nil
 }
 
-// Done tells the sender the task follows the instruction.
-func (i Instruction) Done() { i.answer(nil) }
+// Context ends when the sender stops waiting: whatever the task must do to
+// follow the instruction, such as reporting its new state, is bounded by
+// it.
+func (i Instruction) Context() context.Context { return i.ctx }
+
+// Done tells the sender the task follows the instruction. It reports
+// whether the sender heard it: if it had stopped waiting, it was told
+// nothing changed, so the task must undo what it did.
+func (i Instruction) Done() bool { return i.answer(nil) }
 
 // Refuse tells the sender why the task can't follow the instruction.
 func (i Instruction) Refuse(err error) { i.answer(err) }
 
-// answer keeps the first answer only: a second one must not block the task.
-func (i Instruction) answer(err error) {
-	select {
-	case i.reply <- err:
-	default:
+// answer settles the instruction with err, unless it is settled already.
+func (i Instruction) answer(err error) bool {
+	if !i.settled.CompareAndSwap(false, true) {
+		return false
 	}
+	i.reply <- err // room for it: only the first answer is sent
+	return true
 }
 
 // Instructions delivers what the task is told to do while it runs. A task
@@ -144,8 +157,7 @@ func (t *Task) instruct(ctx context.Context, data json.RawMessage) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, instructionWait)
 	defer cancel()
-	// Room for the answer, so a task that answers late doesn't block.
-	in := Instruction{data: data, reply: make(chan error, 1)}
+	in := Instruction{data: data, ctx: ctx, settled: new(atomic.Bool), reply: make(chan error, 1)}
 	select {
 	case t.instructions <- in:
 	case <-ctx.Done():
@@ -155,7 +167,10 @@ func (t *Task) instruct(ctx context.Context, data json.RawMessage) error {
 	case err := <-in.reply:
 		return err
 	case <-ctx.Done():
-		return errors.New("the task did not say whether it follows the instruction")
+		if in.settled.CompareAndSwap(false, true) {
+			return errors.New("the task did not say in time whether it follows the instruction: nothing changed")
+		}
+		return <-in.reply // it answered just as the time ran out
 	}
 }
 

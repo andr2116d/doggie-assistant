@@ -367,3 +367,57 @@ func TestRunTakesOnlyItsControls(t *testing.T) {
 		t.Fatal("no failure reported")
 	}
 }
+
+// An instruction is settled once: a task that answers after its sender
+// stopped waiting learns it wasn't heard, so it can undo what it did, and
+// the sender was told nothing changed.
+func TestLateAnswerToAnInstructionIsNotHeard(t *testing.T) {
+	defer func(d time.Duration) { instructionWait = d }(instructionWait)
+	instructionWait = 100 * time.Millisecond
+	w, client := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	heard := make(chan bool, 2)
+	gaveUp := make(chan struct{})
+	funcs := map[string]Func{
+		"test.slow": func(ctx context.Context, task *Task) (any, error) {
+			told := task.Instructions()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case in := <-told:
+					var how struct{ Late bool }
+					in.Decode(&how)
+					if _, ok := in.Context().Deadline(); !ok {
+						t.Error("the instruction's context has no deadline")
+					}
+					if how.Late {
+						<-gaveUp
+					}
+					heard <- in.Done()
+				}
+			}
+		},
+	}
+	if _, err := Start(ctx, w, discardLog(), funcs); err != nil {
+		t.Fatal(err)
+	}
+	sendRun(t, client, "test.slow", events.TaskInfo{ID: "t1"})
+	tell := func(instruction string) error {
+		_, err := bus.Request(ctx, client, events.ControlTask.With("worker", "t1"), events.TaskControl{
+			Action: events.ControlInstruct, Instruction: json.RawMessage(instruction),
+		})
+		return err
+	}
+	if err := tell(`{"Late":false}`); err != nil || !<-heard {
+		t.Errorf("an answer in time: %v, or not heard", err)
+	}
+	if err := tell(`{"Late":true}`); err == nil || !strings.Contains(err.Error(), "nothing changed") {
+		t.Errorf("a late answer: %v, want the sender told nothing changed", err)
+	}
+	close(gaveUp)
+	if <-heard {
+		t.Error("the task was told its late answer was heard")
+	}
+}

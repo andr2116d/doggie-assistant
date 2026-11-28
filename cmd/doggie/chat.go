@@ -153,7 +153,7 @@ type activityUI interface {
 	SetActivity(text string)
 }
 
-// ringUI calls the user's attention with a sound, as a terminal's bell.
+// ringUI calls the user's attention with a sound.
 type ringUI interface {
 	Ring()
 }

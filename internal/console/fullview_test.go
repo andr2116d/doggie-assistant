@@ -1,6 +1,8 @@
 package console
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -335,6 +337,66 @@ func TestScreenRings(t *testing.T) {
 	f.waitShown(t, "Se acabó el tiempo: té.")
 	if n := strings.Count(f.rawOutput(), bell); n != 1 {
 		t.Errorf("the bell rang %d times, want 1", n)
+	}
+}
+
+// A bell that plays leaves the terminal's quiet, and rings it once while
+// it plays, however often it is asked to.
+func TestScreenPlaysItsBell(t *testing.T) {
+	played, heard := make(chan struct{}, 8), make(chan struct{})
+	s, f := openScreen(t, 80, 20, ScreenOptions{Bell: func(ctx context.Context) error {
+		played <- struct{}{}
+		select {
+		case <-heard:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}})
+	s.Ring()
+	recvSignal(t, played, "the bell to play")
+	s.Ring() // while it plays
+	close(heard)
+	s.Reply("r1", "Se acabó el tiempo: té.")
+	f.waitShown(t, "Se acabó el tiempo: té.")
+	select {
+	case <-played:
+		t.Error("the bell played again while it played")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if strings.Contains(f.rawOutput(), bell) {
+		t.Error("the terminal's bell rang too")
+	}
+
+	// Once it is over, it plays again.
+	for range 100 {
+		if !s.ringing.Load() {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.Ring()
+	recvSignal(t, played, "the bell to play again")
+}
+
+// Where the bell can't play, the terminal's rings instead.
+func TestScreenRingsTheTerminalIfItsBellFails(t *testing.T) {
+	s, f := openScreen(t, 80, 20, ScreenOptions{Bell: func(context.Context) error { return errors.New("no speakers") }})
+	s.Ring()
+	for i := 0; !strings.Contains(f.rawOutput(), bell); i++ {
+		if i == 200 {
+			t.Fatal("the terminal's bell never rang")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func recvSignal(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 

@@ -1,14 +1,18 @@
 package console
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mattn/go-runewidth"
+
+	"github.com/andr2116d/doggie-assistant/internal/sound"
 )
 
 // ScreenTexts are the words the full screen shows, in the user's language.
@@ -42,6 +46,10 @@ type ScreenOptions struct {
 	// Colors is how much color to use. OpenScreen sets it from the
 	// environment.
 	Colors Profile
+	// Bell plays a bell on this machine's speakers, returning once it is
+	// heard; Ring falls back to the terminal's bell if it is nil or fails.
+	// OpenScreen sets it unless the user is on another machine.
+	Bell func(context.Context) error
 }
 
 // NoticeKind is what a notice tells: it picks its mark and color.
@@ -65,6 +73,9 @@ type Screen struct {
 	stop  chan struct{}
 	done  chan struct{}
 	once  sync.Once
+	// playBell is ScreenOptions.Bell; ringing is set while it plays.
+	playBell func(context.Context) error
+	ringing  atomic.Bool
 }
 
 // OpenScreen starts a Screen on in and out, which must be terminals; it
@@ -75,17 +86,21 @@ func OpenScreen(in, out *os.File, opts ScreenOptions) (*Screen, error) {
 		return nil, err
 	}
 	opts.Colors = DetectProfile(os.Getenv)
+	if os.Getenv("SSH_CONNECTION") == "" { // else the speakers here aren't the user's
+		opts.Bell = func(ctx context.Context) error { return sound.Play(ctx, sound.Bell) }
+	}
 	return NewScreen(t, opts), nil
 }
 
 // NewScreen starts a Screen on t.
 func NewScreen(t Terminal, opts ScreenOptions) *Screen {
 	s := &Screen{
-		ops:   make(chan func(*view), 64),
-		lines: make(chan string),
-		hides: make(chan hiddenAsk),
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
+		ops:      make(chan func(*view), 64),
+		lines:    make(chan string),
+		hides:    make(chan hiddenAsk),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+		playBell: opts.Bell,
 	}
 	go s.run(t, opts)
 	return s
@@ -161,10 +176,33 @@ func (s *Screen) Notice(id string, kind NoticeKind, text string) {
 // bell is the control character that sounds a terminal's bell.
 const bell = "\a"
 
-// Ring sounds the terminal's bell, to call the user to what was just shown.
-// What a terminal does with it is the user's choice: a sound, a flash, a
-// mark on its tab.
+// maxRing bounds how long the bell may take to play.
+const maxRing = 10 * time.Second
+
+// Ring calls the user to what was just shown. It plays the bell on this
+// machine's speakers or, where it can't, sounds the terminal's bell, which
+// many terminals keep silent or show only as a flash or a mark on their
+// tab. While the bell plays, another ring adds nothing.
 func (s *Screen) Ring() {
+	if s.playBell == nil {
+		s.ringTerminal()
+		return
+	}
+	if !s.ringing.CompareAndSwap(false, true) {
+		return
+	}
+	// Ends when the bell does, at most after maxRing.
+	go func() {
+		defer s.ringing.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), maxRing)
+		defer cancel()
+		if s.playBell(ctx) != nil {
+			s.ringTerminal()
+		}
+	}()
+}
+
+func (s *Screen) ringTerminal() {
 	s.do(func(v *view) { v.fs.t.Write([]byte(bell)) })
 }
 

@@ -36,7 +36,9 @@ func (b *Brain) noticeOf(in events.TurnInput) (string, bool) {
 		}
 		text = prompts.ClockReached(b.opts.Language, label(r.Label), hour, minute)
 	}
-	if r.LateS > 0 {
+	// A timer fails once its timeout passes, so it can't be later than
+	// that; subtracting can't overflow as adding a huge late_s would.
+	if r.LateS > 0 && r.LateS <= int(events.KindTimer.Timeout/time.Second)-r.Seconds {
 		text += prompts.Late(b.opts.Language, time.Duration(r.LateS)*time.Second)
 	}
 	return text, true

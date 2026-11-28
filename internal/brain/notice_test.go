@@ -134,6 +134,21 @@ func TestLateTimerSaysHowLate(t *testing.T) {
 	}
 }
 
+// A delay no timer can have, as from a broken worker, is left unsaid.
+func TestImpossibleDelayIsLeftOut(t *testing.T) {
+	for _, late := range []string{"-5", "86400", "9000000000000000"} {
+		h := newHarness(t, Options{Language: "es"})
+		h.say("th", "terminal", "hola")
+		h.nextTurn()
+		h.nextSpeak()
+		h.startTimer("th", `{"seconds":180,"label":"té","late_s":`+late+`}`)
+		h.release <- struct{}{}
+		if said := h.nextSpeak(); said.Data.Text != teaIsOver {
+			t.Errorf("late_s %s: said %q", late, said.Data.Text)
+		}
+	}
+}
+
 // Several timers ending between two turns are all told to the LLM.
 func TestSeveralNoticesAreToldToTheLLM(t *testing.T) {
 	h := newHarness(t, Options{Language: "es"})

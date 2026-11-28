@@ -146,14 +146,7 @@ func (m *Manager) Name() string { return "tasks" }
 // rebuilt from the event log, so a run restarted by the supervisor doesn't
 // mix in stale state.
 func (m *Manager) Run(ctx context.Context) error {
-	m.mu.Lock()
-	m.routes = make(map[string]*shard)
-	m.shards = make([]*shard, m.opts.Shards)
-	for i := range m.shards {
-		m.shards[i] = newShard(m)
-	}
-	m.mu.Unlock()
-	m.next.Store(0)
+	m.reset()
 	// Only the manager publishes task events, so the log holds them all.
 	logged, err := m.recover(ctx)
 	if err != nil {
@@ -164,11 +157,43 @@ func (m *Manager) Run(ctx context.Context) error {
 	defer wg.Wait()
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
+	if err := m.startShards(runCtx, &wg, logged); err != nil {
+		return err
+	}
+	r, err := m.serve(runCtx)
+	if err != nil {
+		return err
+	}
+	// Workers can report now: the tasks a restart caught running that can
+	// go on are offered to them.
+	for _, s := range m.shards {
+		s.do(runCtx, func() { s.resumeInterrupted(runCtx) })
+	}
+	m.handle(runCtx, &wg, r)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// reset drops the state of an earlier run.
+func (m *Manager) reset() {
+	m.mu.Lock()
+	m.routes = make(map[string]*shard)
+	m.shards = make([]*shard, m.opts.Shards)
+	for i := range m.shards {
+		m.shards[i] = newShard(m)
+	}
+	m.mu.Unlock()
+	m.next.Store(0)
+}
+
+// startShards runs every shard on wg with its logged events, and returns
+// once all of them rebuilt their tasks.
+func (m *Manager) startShards(ctx context.Context, wg *sync.WaitGroup, logged map[*shard][]bus.Envelope) error {
 	type counts struct{ tasks, interrupted int }
 	ready := make(chan counts, len(m.shards))
 	for _, s := range m.shards {
 		wg.Go(func() {
-			s.run(runCtx, logged[s], func(tasks, interrupted int) { ready <- counts{tasks, interrupted} })
+			s.run(ctx, logged[s], func(tasks, interrupted int) { ready <- counts{tasks, interrupted} })
 		})
 	}
 	var total counts
@@ -182,81 +207,85 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 	}
 	m.log.Info("tasks recovered", "tasks", total.tasks, "interrupted", total.interrupted, "next_id", m.next.Load()+1, "shards", len(m.shards))
+	return nil
+}
 
-	starts, err := bus.Serve(runCtx, m.conn, events.StartTask)
-	if err != nil {
-		return err
-	}
-	cancels, err := bus.Serve(runCtx, m.conn, events.CancelTask)
-	if err != nil {
-		return err
-	}
-	directCancels, err := bus.ServeUnder(runCtx, m.conn, events.CancelTaskFrom)
-	if err != nil {
-		return err
-	}
-	answers, err := bus.Serve(runCtx, m.conn, events.AnswerTask)
-	if err != nil {
-		return err
-	}
-	instructions, err := bus.Serve(runCtx, m.conn, events.InstructTask)
-	if err != nil {
-		return err
-	}
-	lists, err := bus.Serve(runCtx, m.conn, events.ListTasks)
-	if err != nil {
-		return err
-	}
-	gets, err := bus.Serve(runCtx, m.conn, events.GetTask)
-	if err != nil {
-		return err
-	}
-	// Every worker reports under its own name, which the bus enforces.
-	accepts, err := bus.ServeUnder(runCtx, m.conn, events.WorkerAccept)
-	if err != nil {
-		return err
-	}
-	progresses, err := bus.ServeUnder(runCtx, m.conn, events.WorkerProgress)
-	if err != nil {
-		return err
-	}
-	asks, err := bus.ServeUnder(runCtx, m.conn, events.WorkerAsk)
-	if err != nil {
-		return err
-	}
-	dones, err := bus.ServeUnder(runCtx, m.conn, events.WorkerDone)
-	if err != nil {
-		return err
-	}
-	failures, err := bus.ServeUnder(runCtx, m.conn, events.WorkerFailed)
-	if err != nil {
-		return err
-	}
-	beats, err := bus.SubscribeSignalUnder(runCtx, m.conn, events.TaskAlive)
-	if err != nil {
-		return err
-	}
+// requests are the commands and signals the manager serves, as they come.
+type requests struct {
+	starts        <-chan bus.Incoming[events.TaskSpec, events.TaskRef]
+	cancels       <-chan bus.Incoming[events.TaskCancelRequest, events.Ack]
+	directCancels <-chan bus.Incoming[events.TaskCancelRequest, events.Ack]
+	answers       <-chan bus.Incoming[events.TaskAnswer, events.Ack]
+	instructions  <-chan bus.Incoming[events.TaskInstruction, events.Ack]
+	lists         <-chan bus.Incoming[events.TaskListRequest, events.TaskList]
+	gets          <-chan bus.Incoming[events.TaskRef, events.TaskInfo]
+	// From workers, each under its own name, which the bus enforces.
+	accepts    <-chan bus.Incoming[events.TaskClaim, events.Ack]
+	progresses <-chan bus.Incoming[events.TaskProgressData, events.Ack]
+	asks       <-chan bus.Incoming[events.TaskNeedsInputData, events.Ack]
+	dones      <-chan bus.Incoming[events.TaskDoneData, events.Ack]
+	failures   <-chan bus.Incoming[events.TaskFailedData, events.Ack]
+	beats      <-chan bus.SignalUnder[events.TaskAliveData]
+}
 
-	// Workers can report now: the tasks a restart caught running that can
-	// go on are offered to them.
-	for _, s := range m.shards {
-		s.do(runCtx, func() { s.resumeInterrupted(runCtx) })
+// serve starts serving every request until ctx is cancelled.
+func (m *Manager) serve(ctx context.Context) (r requests, err error) {
+	if r.starts, err = bus.Serve(ctx, m.conn, events.StartTask); err != nil {
+		return r, err
 	}
+	if r.cancels, err = bus.Serve(ctx, m.conn, events.CancelTask); err != nil {
+		return r, err
+	}
+	if r.directCancels, err = bus.ServeUnder(ctx, m.conn, events.CancelTaskFrom); err != nil {
+		return r, err
+	}
+	if r.answers, err = bus.Serve(ctx, m.conn, events.AnswerTask); err != nil {
+		return r, err
+	}
+	if r.instructions, err = bus.Serve(ctx, m.conn, events.InstructTask); err != nil {
+		return r, err
+	}
+	if r.lists, err = bus.Serve(ctx, m.conn, events.ListTasks); err != nil {
+		return r, err
+	}
+	if r.gets, err = bus.Serve(ctx, m.conn, events.GetTask); err != nil {
+		return r, err
+	}
+	if r.accepts, err = bus.ServeUnder(ctx, m.conn, events.WorkerAccept); err != nil {
+		return r, err
+	}
+	if r.progresses, err = bus.ServeUnder(ctx, m.conn, events.WorkerProgress); err != nil {
+		return r, err
+	}
+	if r.asks, err = bus.ServeUnder(ctx, m.conn, events.WorkerAsk); err != nil {
+		return r, err
+	}
+	if r.dones, err = bus.ServeUnder(ctx, m.conn, events.WorkerDone); err != nil {
+		return r, err
+	}
+	if r.failures, err = bus.ServeUnder(ctx, m.conn, events.WorkerFailed); err != nil {
+		return r, err
+	}
+	r.beats, err = bus.SubscribeSignalUnder(ctx, m.conn, events.TaskAlive)
+	return r, err
+}
 
-	// Requests of each kind are handed out in the order they came, so those
-	// about one task reach its shard in order.
+// handle hands out the requests on wg until ctx is cancelled. Requests of
+// each kind are handed out in the order they came, so those about one task
+// reach its shard in order.
+func (m *Manager) handle(ctx context.Context, wg *sync.WaitGroup, r requests) {
 	wg.Go(func() {
-		for in := range starts {
-			m.start(runCtx, in)
+		for in := range r.starts {
+			m.start(ctx, in)
 		}
 	})
 	wg.Go(func() {
-		for in := range lists {
-			m.list(runCtx, in)
+		for in := range r.lists {
+			m.list(ctx, in)
 		}
 	})
 	wg.Go(func() {
-		for b := range beats {
+		for b := range r.beats {
 			// A beat is soon followed by another: one a busy shard has no
 			// room for is dropped, rather than holding up the others'.
 			if s := m.owner(b.Data.TaskID); s != nil {
@@ -265,59 +294,62 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 	})
 	wg.Go(func() {
-		routed(runCtx, m, cancels, taskOf, func(s *shard, in bus.Incoming[events.TaskCancelRequest, events.Ack]) {
-			s.cancel(runCtx, in, "")
+		routed(ctx, m, r.cancels, taskOf, func(s *shard, in bus.Incoming[events.TaskCancelRequest, events.Ack]) {
+			s.cancel(ctx, in, "")
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, directCancels, taskOf, func(s *shard, in bus.Incoming[events.TaskCancelRequest, events.Ack]) {
+		routed(ctx, m, r.directCancels, taskOf, func(s *shard, in bus.Incoming[events.TaskCancelRequest, events.Ack]) {
 			if !events.ValidChannel(in.Under()) {
 				in.Fail(fmt.Errorf("invalid channel %q", in.Under()))
 				return
 			}
-			s.cancel(runCtx, in, in.Under())
+			s.cancel(ctx, in, in.Under())
+		})
+	})
+	m.handleRouted(ctx, wg, r)
+}
+
+// handleRouted hands each request about a task to the shard that owns it.
+func (m *Manager) handleRouted(ctx context.Context, wg *sync.WaitGroup, r requests) {
+	wg.Go(func() {
+		routed(ctx, m, r.answers, func(r events.TaskAnswer) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskAnswer, events.Ack]) {
+			s.answer(ctx, in)
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, answers, func(r events.TaskAnswer) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskAnswer, events.Ack]) {
-			s.answer(runCtx, in)
+		routed(ctx, m, r.instructions, func(r events.TaskInstruction) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskInstruction, events.Ack]) {
+			s.instruct(ctx, in)
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, instructions, func(r events.TaskInstruction) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskInstruction, events.Ack]) {
-			s.instruct(runCtx, in)
+		routed(ctx, m, r.gets, func(r events.TaskRef) string { return r.TaskID }, (*shard).get)
+	})
+	wg.Go(func() {
+		routed(ctx, m, r.accepts, func(r events.TaskClaim) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskClaim, events.Ack]) {
+			s.accept(ctx, in)
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, gets, func(r events.TaskRef) string { return r.TaskID }, (*shard).get)
-	})
-	wg.Go(func() {
-		routed(runCtx, m, accepts, func(r events.TaskClaim) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskClaim, events.Ack]) {
-			s.accept(runCtx, in)
+		routed(ctx, m, r.progresses, func(r events.TaskProgressData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskProgressData, events.Ack]) {
+			s.progress(ctx, in)
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, progresses, func(r events.TaskProgressData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskProgressData, events.Ack]) {
-			s.progress(runCtx, in)
+		routed(ctx, m, r.asks, func(r events.TaskNeedsInputData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskNeedsInputData, events.Ack]) {
+			s.ask(ctx, in)
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, asks, func(r events.TaskNeedsInputData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskNeedsInputData, events.Ack]) {
-			s.ask(runCtx, in)
+		routed(ctx, m, r.dones, func(r events.TaskDoneData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskDoneData, events.Ack]) {
+			s.done(ctx, in)
 		})
 	})
 	wg.Go(func() {
-		routed(runCtx, m, dones, func(r events.TaskDoneData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskDoneData, events.Ack]) {
-			s.done(runCtx, in)
+		routed(ctx, m, r.failures, func(r events.TaskFailedData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskFailedData, events.Ack]) {
+			s.failed(ctx, in)
 		})
 	})
-	wg.Go(func() {
-		routed(runCtx, m, failures, func(r events.TaskFailedData) string { return r.TaskID }, func(s *shard, in bus.Incoming[events.TaskFailedData, events.Ack]) {
-			s.failed(runCtx, in)
-		})
-	})
-	<-ctx.Done()
-	return ctx.Err()
 }
 
 func taskOf(r events.TaskCancelRequest) string { return r.TaskID }

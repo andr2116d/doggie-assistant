@@ -304,25 +304,10 @@ func Start(ctx context.Context, conn *bus.Conn, log *slog.Logger, funcs map[stri
 func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, in bus.Incoming[events.TaskInfo, events.Ack], fn Func) {
 	info := in.Req
 	log = log.With("task", info.ID, "kind", info.Kind)
-
-	taskCtx, cancel := context.WithCancel(ctx)
+	taskCtx, cancel := taskContext(ctx, info.Deadline)
 	defer cancel()
-	if !info.Deadline.IsZero() {
-		var cancelDeadline context.CancelFunc
-		taskCtx, cancelDeadline = context.WithDeadline(taskCtx, info.Deadline)
-		defer cancelDeadline()
-	}
+	t := newTask(info, conn, worker)
 
-	t := &Task{
-		TaskInfo: info, conn: conn, worker: worker, run: info.Claim,
-		answers: make(chan string, 1), instructions: make(chan Instruction),
-	}
-	t.Claim = ""
-	if len(info.State) > 0 {
-		// A task picked up again keeps what it remembered until it
-		// remembers something else.
-		t.state.Store(&info.State)
-	}
 	// Served before accepting, so a cancellation right after can't be lost.
 	controls, err := bus.Serve(taskCtx, conn, events.ControlTask.With(worker, info.ID))
 	if err != nil {
@@ -332,49 +317,15 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 	var cancelled atomic.Bool
 	go func() {
 		for c := range controls {
-			// No answer: the run it is for gives it.
-			if c.Req.Run != "" && c.Req.Run != t.run {
-				continue
-			}
-			switch c.Req.Action {
-			case events.ControlCancel:
+			t.control(taskCtx, c, func() {
 				cancelled.Store(true)
 				cancel()
-				c.Reply(events.Ack{})
-			case events.ControlAnswer:
-				if err := t.deliver(c.Req.Answer); err != nil {
-					c.Fail(err)
-					continue
-				}
-				c.Reply(events.Ack{})
-			case events.ControlInstruct:
-				// Apart, so a cancellation doesn't wait behind it.
-				go func() {
-					if err := t.instruct(taskCtx, c.Req.Instruction); err != nil {
-						c.Fail(err)
-						return
-					}
-					c.Reply(events.Ack{})
-				}()
-			default:
-				c.Fail(fmt.Errorf("unknown control action %q", c.Req.Action))
-			}
+			})
 		}
 	}()
-
-	actx, cancelAccept := context.WithTimeout(taskCtx, reportTimeout)
-	_, err = bus.RequestThroughOutages(actx, conn, events.WorkerAccept.With(worker), events.TaskClaim{TaskID: info.ID, Claim: info.Claim})
-	cancelAccept()
-	if err != nil {
-		// E.g. cancelled meanwhile, or taken by another worker.
-		log.Debug("task not accepted", "err", err)
-		in.Fail(err)
+	if !accept(taskCtx, t, in, log) {
 		return
 	}
-	if err := in.Reply(events.Ack{}); err != nil {
-		log.Warn("answer the run request", "err", err)
-	}
-	log.Debug("task accepted")
 	if info.HeartbeatMS > 0 {
 		go heartbeat(taskCtx, t, time.Duration(info.HeartbeatMS)*time.Millisecond)
 	}
@@ -392,26 +343,111 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 		// Left running: a worker picks it up when DOGGIE is back.
 		log.Debug("task left to be picked up")
 	case err != nil:
-		reason := err.Error()
-		switch {
-		case ctx.Err() != nil:
-			reason = "worker stopped"
-		case errors.Is(taskCtx.Err(), context.DeadlineExceeded):
-			reason = "timed out"
-		}
-		reportFailed(rctx, t, log, reason)
+		reportFailed(rctx, t, log, failReason(ctx, taskCtx, err))
 	default:
-		raw, err := json.Marshal(result)
-		if err != nil {
-			reportFailed(rctx, t, log, fmt.Sprintf("encode result: %v", err))
+		reportDone(rctx, t, log, result)
+	}
+}
+
+// taskContext is the context a task runs in: cancelled with ctx, and at its
+// deadline if it has one.
+func taskContext(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	if deadline.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+// newTask is the task info describes, as its run on worker has it.
+func newTask(info events.TaskInfo, conn *bus.Conn, worker string) *Task {
+	t := &Task{
+		TaskInfo: info, conn: conn, worker: worker, run: info.Claim,
+		answers: make(chan string, 1), instructions: make(chan Instruction),
+	}
+	t.Claim = ""
+	if len(info.State) > 0 {
+		// A task picked up again keeps what it remembered until it
+		// remembers something else.
+		t.state.Store(&info.State)
+	}
+	return t
+}
+
+// control does what the manager tells the task, unless it is meant for
+// another run. stop cancels the task.
+func (t *Task) control(ctx context.Context, c bus.Incoming[events.TaskControl, events.Ack], stop func()) {
+	// No answer: the run it is for gives it.
+	if c.Req.Run != "" && c.Req.Run != t.run {
+		return
+	}
+	switch c.Req.Action {
+	case events.ControlCancel:
+		stop()
+		c.Reply(events.Ack{})
+	case events.ControlAnswer:
+		if err := t.deliver(c.Req.Answer); err != nil {
+			c.Fail(err)
 			return
 		}
-		if _, err := bus.RequestThroughOutages(rctx, conn, events.WorkerDone.With(worker), events.TaskDoneData{TaskID: info.ID, Run: t.run, Result: raw}); err != nil {
-			// E.g. a result too large: fail the task instead of leaving it
-			// running until its timeout. If it is over, this fails too.
-			log.Warn("report task done", "err", err)
-			reportFailed(rctx, t, log, fmt.Sprintf("report the result (%d bytes): %v", len(raw), err))
-		}
+		c.Reply(events.Ack{})
+	case events.ControlInstruct:
+		// Apart, so a cancellation doesn't wait behind it.
+		go func() {
+			if err := t.instruct(ctx, c.Req.Instruction); err != nil {
+				c.Fail(err)
+				return
+			}
+			c.Reply(events.Ack{})
+		}()
+	default:
+		c.Fail(fmt.Errorf("unknown control action %q", c.Req.Action))
+	}
+}
+
+// accept takes the task from the manager and answers its run request. It
+// reports whether the task is this run's to do.
+func accept(ctx context.Context, t *Task, in bus.Incoming[events.TaskInfo, events.Ack], log *slog.Logger) bool {
+	actx, cancel := context.WithTimeout(ctx, reportTimeout)
+	defer cancel()
+	_, err := bus.RequestThroughOutages(actx, t.conn, events.WorkerAccept.With(t.worker), events.TaskClaim{TaskID: t.ID, Claim: t.run})
+	if err != nil {
+		// E.g. cancelled meanwhile, or taken by another worker.
+		log.Debug("task not accepted", "err", err)
+		in.Fail(err)
+		return false
+	}
+	if err := in.Reply(events.Ack{}); err != nil {
+		log.Warn("answer the run request", "err", err)
+	}
+	log.Debug("task accepted")
+	return true
+}
+
+// failReason is why a task whose func returned err failed: ctx is the
+// worker's, taskCtx the task's.
+func failReason(ctx, taskCtx context.Context, err error) string {
+	switch {
+	case ctx.Err() != nil:
+		return "worker stopped"
+	case errors.Is(taskCtx.Err(), context.DeadlineExceeded):
+		return "timed out"
+	}
+	return err.Error()
+}
+
+// reportDone tells the manager the task's result, or that it failed if the
+// result can't be told.
+func reportDone(ctx context.Context, t *Task, log *slog.Logger, result any) {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		reportFailed(ctx, t, log, fmt.Sprintf("encode result: %v", err))
+		return
+	}
+	if _, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerDone.With(t.worker), events.TaskDoneData{TaskID: t.ID, Run: t.run, Result: raw}); err != nil {
+		// E.g. a result too large: fail the task instead of leaving it
+		// running until its timeout. If it is over, this fails too.
+		log.Warn("report task done", "err", err)
+		reportFailed(ctx, t, log, fmt.Sprintf("report the result (%d bytes): %v", len(raw), err))
 	}
 }
 
@@ -441,6 +477,7 @@ func safeCall(ctx context.Context, t *Task, fn Func) (result any, err error) {
 	return fn(ctx, t)
 }
 
+// reportFailed tells the manager the task failed for reason.
 func reportFailed(ctx context.Context, t *Task, log *slog.Logger, reason string) {
 	if _, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerFailed.With(t.worker), events.TaskFailedData{TaskID: t.ID, Run: t.run, Error: reason}); err != nil {
 		log.Warn("report task failed", "err", err)

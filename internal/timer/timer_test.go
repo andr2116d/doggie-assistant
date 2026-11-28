@@ -525,3 +525,62 @@ func TestInstructionToldTooLateChangesNothing(t *testing.T) {
 		t.Errorf("it ends at %v, want %v: the late change was kept", after.EndsAt, before.EndsAt.Add(time.Minute))
 	}
 }
+
+// A timer lasts at most until just before its task's deadline, paused or
+// not: it says so, instead of failing as timed out.
+func TestTimerEndsByItsDeadline(t *testing.T) {
+	var ahead atomic.Int64
+	c := setup(t, movedClock(&ahead))
+	hour := `{"seconds":3600}`
+
+	// Paused until the latest it may end, it fails saying why.
+	paused := start(t, c, hour)
+	waitFor(t, c, paused, "telling its end", toldItsEnd)
+	if err := instruct(c, paused, `{"pause":true}`); err != nil {
+		t.Fatal(err)
+	}
+	// Resumed or given more time, it may not end after then.
+	resumed := start(t, c, hour)
+	waitFor(t, c, resumed, "telling its end", toldItsEnd)
+	if err := instruct(c, resumed, `{"pause":true}`); err != nil {
+		t.Fatal(err)
+	}
+	// Never paused, it can't count past it; paused, it can be pushed there.
+	given := start(t, c, `{"seconds":79200}`)
+	waitFor(t, c, given, "telling its end", toldItsEnd)
+	if err := instruct(c, given, `{"pause":true}`); err != nil {
+		t.Fatal(err)
+	}
+
+	ahead.Store(int64(time.Hour))
+	if err := instruct(c, given, `{"resume":true}`); err != nil {
+		t.Fatalf("resumed in time: %v", err)
+	}
+	if err := instruct(c, given, `{"add_seconds":3600}`); err == nil || !strings.Contains(err.Error(), "the latest it can") {
+		t.Errorf("given time past its deadline: %v, want it refused", err)
+	}
+	ahead.Store(int64(23*time.Hour + 30*time.Minute))
+	if err := instruct(c, resumed, `{"resume":true}`); err == nil || !strings.Contains(err.Error(), "the latest it can") {
+		t.Errorf("resumed past its deadline: %v, want it refused", err)
+	}
+	ahead.Store(int64(24 * time.Hour))
+	info := waitFor(t, c, paused, "failed", is(events.StatusFailed))
+	if !strings.Contains(info.Error, "stayed paused until") || !strings.Contains(info.Error, "1h0m0s left") {
+		t.Errorf("failed with %q, want it to say it stayed paused", info.Error)
+	}
+}
+
+// A timer that can't end within its task's time limit doesn't start.
+func TestTimerLongerThanItsTimeLimitIsRefused(t *testing.T) {
+	c := setup(t, func(*Timer) {})
+	ref, err := bus.Request(context.Background(), c, events.StartTask, events.TaskSpec{
+		Kind: "timer", Input: json.RawMessage(`{"seconds":60}`), TimeoutS: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := waitFor(t, c, ref.TaskID, "failed", is(events.StatusFailed))
+	if !strings.Contains(info.Error, "the latest its time limit lets it") {
+		t.Errorf("failed with %q, want it refused for its time limit", info.Error)
+	}
+}

@@ -84,11 +84,18 @@ func (t *Timer) count(ctx context.Context, task *worker.Task) (any, error) {
 			}
 		case <-wait.C:
 		}
+		now := t.now()
 		if c.paused > 0 {
-			wait.Stop()
+			// Paused, it waits only for the latest it may end.
+			until := c.latest.Sub(now)
+			if until <= 0 {
+				return nil, fmt.Errorf("it stayed paused until %s, the latest it could end, with %s left: start a new timer for the rest",
+					t.clock(c.latest), c.paused.Round(time.Second))
+			}
+			wait.Reset(min(until, t.check))
 			continue
 		}
-		left := c.ends.Sub(t.now())
+		left := c.ends.Sub(now)
 		if left <= 0 {
 			if -left >= lateAfter {
 				in.LateS = int(-left / time.Second)
@@ -111,7 +118,7 @@ func (t *Timer) begin(ctx context.Context, task *worker.Task, in *events.TimerRe
 	if err != nil {
 		return nil, err
 	}
-	c := &count{timer: t, in: in, ends: ends}
+	c := &count{timer: t, in: in, ends: ends, latest: task.Deadline.Add(-deadlineMargin)}
 	var kept events.TimerResult
 	resumed, err := task.Recall(&kept)
 	if err != nil {
@@ -119,6 +126,9 @@ func (t *Timer) begin(ctx context.Context, task *worker.Task, in *events.TimerRe
 	}
 	// One interrupted before it told anything starts over.
 	if !resumed || task.EndsAt.IsZero() && task.PausedS == 0 {
+		if ends.After(c.latest) {
+			return nil, fmt.Errorf("it would end after %s, the latest its time limit lets it", t.clock(c.latest))
+		}
 		return c, c.tell(ctx, task, *in)
 	}
 	c.ends, c.paused = task.EndsAt, time.Duration(task.PausedS)*time.Second
@@ -149,7 +159,17 @@ type count struct {
 	ends time.Time
 	// paused is the time left while the timer is paused, or 0.
 	paused time.Duration
+	// latest is when the timer must have ended, paused or not: just before
+	// the task's deadline, so it fails with its own reason, not a timeout.
+	latest time.Time
 }
+
+// deadlineMargin is how long before the task's deadline a timer ends
+// itself, for its reason to reach the task manager first.
+const deadlineMargin = 5 * time.Second
+
+// clock is at as the owner's clock shows it.
+func (t *Timer) clock(at time.Time) string { return at.In(t.loc).Format("15:04") }
 
 // errNotTold means the task manager didn't take the timer's new state.
 var errNotTold = errors.New("the task manager did not take the change")
@@ -229,6 +249,10 @@ func (c *count) change(told worker.Instruction) (count, events.TimerResult, erro
 		}
 		// It no longer ends at the time of day it waited for, if it did.
 		result.Seconds, result.At = seconds, ""
+	}
+	if next.paused == 0 && next.ends.After(c.latest) {
+		return count{}, events.TimerResult{}, fmt.Errorf("it would end after %s, the latest it can: cancel it and start a new timer for the rest",
+			c.timer.clock(c.latest))
 	}
 	return next, result, nil
 }

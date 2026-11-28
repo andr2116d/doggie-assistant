@@ -171,6 +171,11 @@ func (c *count) follow(ctx context.Context, task *worker.Task, told worker.Instr
 	if err := told.Decode(&how); err != nil {
 		return err
 	}
+	// Only the tools check it against the schema: whatever else is told
+	// must not be left half done.
+	if (how.AddSeconds != 0 && (how.Pause || how.Resume)) || (how.Pause && how.Resume) {
+		return errors.New("give one instruction at a time: add_seconds, pause or resume")
+	}
 	now := c.timer.now()
 	next, result := *c, *c.in
 	switch {

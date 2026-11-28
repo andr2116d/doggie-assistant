@@ -363,6 +363,8 @@ func TestTimerRefusesWhatItCannotFollow(t *testing.T) {
 		`{"add_seconds":9000000000000000000}`: "",
 		`{"add_seconds":"x"}`:                 "invalid instruction",
 		`{"minutes":5}`:                       "add_seconds must be",
+		`{"pause":true,"add_seconds":60}`:     "one instruction at a time",
+		`{"pause":true,"resume":true}`:        "one instruction at a time",
 		`[1]`:                                 "invalid instruction",
 		`null`:                                "add_seconds must be",
 		`"` + strings.Repeat("x", events.MaxInstruction) + `"`: "too long",

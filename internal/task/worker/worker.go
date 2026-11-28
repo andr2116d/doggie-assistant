@@ -127,7 +127,8 @@ func (i Instruction) answer(err error) {
 }
 
 // Instructions delivers what the task is told to do while it runs. A task
-// that never calls it takes no instructions: they are refused for it.
+// that never calls it takes no instructions: they are refused for it, as
+// they are until it calls it, so a task calls it first thing.
 func (t *Task) Instructions() <-chan Instruction {
 	t.listens.Store(true)
 	return t.instructions

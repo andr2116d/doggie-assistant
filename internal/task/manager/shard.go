@@ -34,6 +34,7 @@ type shard struct {
 	answering map[string]bool      // tasks with an answer being delivered
 	lastBeat  map[string]time.Time // last sign of life of each active task
 	claims    map[string]string    // what each task being dispatched is accepted with
+	runs      map[string]string    // the claim of the run that has each task
 	resuming  map[string]bool      // tasks a worker is picking up after a restart
 	// interrupted are the tasks a restart caught running that can go on,
 	// until the manager can take a worker's reports.
@@ -53,6 +54,7 @@ func newShard(m *Manager) *shard {
 		answering: make(map[string]bool),
 		lastBeat:  make(map[string]time.Time),
 		claims:    make(map[string]string),
+		runs:      make(map[string]string),
 		resuming:  make(map[string]bool),
 	}
 }
@@ -102,9 +104,9 @@ func (s *shard) run(ctx context.Context, logged []bus.Envelope, ready func(tasks
 	}
 }
 
-// beat records a heartbeat, if it comes from the task's worker.
-func (s *shard) beat(id, worker string) {
-	if t, ok := s.tasks[id]; ok && t.Info().Worker == worker {
+// beat records a heartbeat, if it comes from the run that has the task.
+func (s *shard) beat(id, worker, run string) {
+	if t, ok := s.tasks[id]; ok && t.Info().Worker == worker && s.isRun(id, run) {
 		s.alive(id)
 	}
 }
@@ -248,12 +250,15 @@ func resumable(info events.TaskInfo) bool {
 }
 
 // resume has a worker pick up a task a restart caught running, or whose
-// worker went silent. The worker that had it may still be at it, if only
-// the manager restarted: it is stopped first, so the task never runs twice. Its time to end goes on
-// counting from when it was created.
+// worker went silent. The run that had it may still be at it, if only the
+// manager restarted: it is told to stop first, and if it doesn't, nothing
+// it reports is taken any more. Its time to end goes on counting from when
+// it was created.
 func (s *shard) resume(ctx context.Context, t *task.Task) {
 	info := t.Info()
-	id, old := info.ID, info.Worker
+	id, old, oldRun := info.ID, info.Worker, s.runs[info.ID]
+	// Whatever the old run still reports is refused from now on.
+	delete(s.runs, id)
 	s.resuming[id] = true
 	// Its next sign of life is the worker taking it.
 	delete(s.lastBeat, id)
@@ -268,7 +273,7 @@ func (s *shard) resume(ctx context.Context, t *task.Task) {
 		rctx, cancel := context.WithTimeout(ctx, s.opts.ResumeTimeout)
 		defer cancel()
 		cctx, cancelControl := context.WithTimeout(rctx, controlTimeout)
-		_, err := bus.Request(cctx, s.conn, events.ControlTask.With(old, id), events.TaskControl{Action: events.ControlCancel, Reason: "resumed"})
+		_, err := bus.Request(cctx, s.conn, events.ControlTask.With(old, id), events.TaskControl{Action: events.ControlCancel, Reason: "resumed", Run: oldRun})
 		cancelControl()
 		if err != nil && !errors.Is(err, bus.ErrNoHandler) {
 			s.log.Debug("stop the worker a resumed task had", "task", id, "err", err)
@@ -371,6 +376,7 @@ func (s *shard) accept(ctx context.Context, in bus.Incoming[events.TaskClaim, ev
 		}
 		delete(s.claims, t.ID())
 		delete(s.resuming, t.ID())
+		s.runs[t.ID()] = claim
 		publish(ctx, s, events.TaskRunning, events.TaskRunningData{TaskID: t.ID(), Worker: worker})
 		s.alive(t.ID())
 		in.Reply(events.Ack{})
@@ -383,6 +389,7 @@ func (s *shard) accept(ctx context.Context, in bus.Incoming[events.TaskClaim, ev
 			return
 		}
 		delete(s.claims, t.ID())
+		s.runs[t.ID()] = claim
 		publish(ctx, s, events.TaskRunning, events.TaskRunningData{TaskID: t.ID(), Worker: worker})
 		s.alive(t.ID())
 		in.Reply(events.Ack{})
@@ -393,7 +400,7 @@ func (s *shard) accept(ctx context.Context, in bus.Incoming[events.TaskClaim, ev
 // it. A report on a task waiting for an answer that is being delivered means
 // the worker got the answer and goes on, though the manager hasn't heard
 // back from it yet: the task runs again.
-func (s *shard) reporting(ctx context.Context, worker, id string) (*task.Task, error) {
+func (s *shard) reporting(ctx context.Context, worker, id, run string) (*task.Task, error) {
 	t, err := s.lookup(id)
 	switch {
 	case err != nil:
@@ -402,6 +409,8 @@ func (s *shard) reporting(ctx context.Context, worker, id string) (*task.Task, e
 		return nil, fmt.Errorf("task %s is not run by %s", id, worker)
 	case t.Status().Terminal():
 		return nil, fmt.Errorf("task %s is already %s", id, t.Status())
+	case !s.isRun(id, run):
+		return nil, fmt.Errorf("task %s is not run by this run of %s: another one has it, or none", id, worker)
 	}
 	if t.Status() == events.StatusWaitingInput && s.answering[id] {
 		if err := t.Start(time.Now().UTC()); err == nil {
@@ -412,8 +421,14 @@ func (s *shard) reporting(ctx context.Context, worker, id string) (*task.Task, e
 	return t, nil
 }
 
+// isRun reports whether run is the claim of the run that has task id.
+func (s *shard) isRun(id, run string) bool {
+	want, ok := s.runs[id]
+	return ok && subtle.ConstantTimeCompare([]byte(want), []byte(run)) == 1
+}
+
 func (s *shard) progress(ctx context.Context, in bus.Incoming[events.TaskProgressData, events.Ack]) {
-	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID)
+	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID, in.Req.Run)
 	if err == nil && len(in.Req.State) > events.MaxTaskState {
 		err = fmt.Errorf("the task's state is too long (%d bytes, max %d)", len(in.Req.State), events.MaxTaskState)
 	}
@@ -437,7 +452,7 @@ func (s *shard) progress(ctx context.Context, in bus.Incoming[events.TaskProgres
 }
 
 func (s *shard) ask(ctx context.Context, in bus.Incoming[events.TaskNeedsInputData, events.Ack]) {
-	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID)
+	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID, in.Req.Run)
 	if err == nil {
 		err = t.Ask(in.Req.Question, in.Req.Options, time.Now().UTC())
 	}
@@ -458,7 +473,7 @@ func (s *shard) done(ctx context.Context, in bus.Incoming[events.TaskDoneData, e
 		in.Fail(fmt.Errorf("result too large: %d bytes, at most %d", len(in.Req.Result), maxResult))
 		return
 	}
-	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID)
+	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID, in.Req.Run)
 	if err == nil {
 		err = t.Finish(in.Req.Result, time.Now().UTC())
 	}
@@ -477,7 +492,7 @@ func (s *shard) done(ctx context.Context, in bus.Incoming[events.TaskDoneData, e
 }
 
 func (s *shard) failed(ctx context.Context, in bus.Incoming[events.TaskFailedData, events.Ack]) {
-	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID)
+	t, err := s.reporting(ctx, in.Under(), in.Req.TaskID, in.Req.Run)
 	if err != nil {
 		in.Fail(err)
 		return
@@ -547,12 +562,12 @@ func (s *shard) answer(ctx context.Context, in bus.Incoming[events.TaskAnswer, e
 		return
 	}
 	s.answering[id] = true
-	askedAt, worker := t.Info().UpdatedAt, t.Info().Worker
+	askedAt, worker, run := t.Info().UpdatedAt, t.Info().Worker, s.runs[id]
 	go func() {
 		rctx, cancel := context.WithTimeout(ctx, controlTimeout)
 		defer cancel()
 		_, err := bus.Request(rctx, s.conn, events.ControlTask.With(worker, id), events.TaskControl{
-			Action: events.ControlAnswer, Answer: in.Req.Answer,
+			Action: events.ControlAnswer, Answer: in.Req.Answer, Run: run,
 		})
 		s.do(ctx, func() { s.answered(ctx, in, id, askedAt, err) })
 	}()
@@ -568,9 +583,13 @@ func (s *shard) instruct(ctx context.Context, in bus.Incoming[events.TaskInstruc
 		return
 	}
 	id, worker := t.ID(), t.Info().Worker
+	run, hasRun := s.runs[id]
 	switch {
 	case t.Status() != events.StatusRunning || worker == "":
 		in.Fail(fmt.Errorf("task %s is not running (it is %s)", id, t.Status()))
+		return
+	case !hasRun:
+		in.Fail(fmt.Errorf("task %s is being picked up after a restart: try again in a moment", id))
 		return
 	case len(in.Req.Instruction) > events.MaxInstruction:
 		in.Fail(fmt.Errorf("the instruction is too long (%d bytes, max %d)", len(in.Req.Instruction), events.MaxInstruction))
@@ -580,7 +599,7 @@ func (s *shard) instruct(ctx context.Context, in bus.Incoming[events.TaskInstruc
 		rctx, cancel := context.WithTimeout(ctx, controlTimeout)
 		defer cancel()
 		_, err := bus.Request(rctx, s.conn, events.ControlTask.With(worker, id), events.TaskControl{
-			Action: events.ControlInstruct, Instruction: in.Req.Instruction,
+			Action: events.ControlInstruct, Instruction: in.Req.Instruction, Run: run,
 		})
 		switch {
 		case errors.Is(err, bus.ErrNoHandler):
@@ -625,11 +644,9 @@ func (s *shard) answered(ctx context.Context, in bus.Incoming[events.TaskAnswer,
 	}
 }
 
-// alive records a sign of life for an active task. One being picked up
-// lives again only once a worker takes it: a late beat of the old worker
-// would have it picked up twice.
+// alive records a sign of life for an active task.
 func (s *shard) alive(id string) {
-	if t, ok := s.tasks[id]; ok && !t.Status().Terminal() && !s.resuming[id] {
+	if t, ok := s.tasks[id]; ok && !t.Status().Terminal() {
 		s.lastBeat[id] = time.Now()
 	}
 }
@@ -707,6 +724,7 @@ func (s *shard) controlWorker(ctx context.Context, t *task.Task, c events.TaskCo
 	if worker == "" {
 		return
 	}
+	c.Run = s.runs[id]
 	go func() {
 		rctx, cancel := context.WithTimeout(ctx, controlTimeout)
 		defer cancel()
@@ -774,6 +792,7 @@ func (s *shard) prune() {
 	for id, t := range s.tasks {
 		if t.Status().Terminal() && t.Info().UpdatedAt.Before(cutoff) {
 			delete(s.tasks, id)
+			delete(s.runs, id)
 			s.m.forget(id)
 		}
 	}

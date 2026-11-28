@@ -41,7 +41,10 @@ type Task struct {
 	events.TaskInfo
 	conn *bus.Conn
 	// worker is the worker's name on the bus.
-	worker  string
+	worker string
+	// run is the claim this run accepted the task with: every report
+	// carries it, so the manager tells this run apart from another one.
+	run     string
 	answers chan string
 	asking  atomic.Bool
 	// instructions carries what the task is told while it runs, once it
@@ -171,7 +174,7 @@ func (t *Task) Input(v any) error {
 // It fails if the task is over, e.g. cancelled.
 func (t *Task) Progress(ctx context.Context, message string, percent int) error {
 	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
-		TaskID: t.ID, Message: message, Percent: percent, State: t.remembered(),
+		TaskID: t.ID, Run: t.run, Message: message, Percent: percent, State: t.remembered(),
 	})
 	return err
 }
@@ -181,7 +184,7 @@ func (t *Task) Progress(ctx context.Context, message string, percent int) error 
 // so a task that only waits reports once, not as the time passes.
 func (t *Task) Expect(ctx context.Context, message string, endsAt time.Time) error {
 	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
-		TaskID: t.ID, Message: message, EndsAt: endsAt, State: t.remembered(),
+		TaskID: t.ID, Run: t.run, Message: message, EndsAt: endsAt, State: t.remembered(),
 	})
 	return err
 }
@@ -191,7 +194,7 @@ func (t *Task) Expect(ctx context.Context, message string, endsAt time.Time) err
 // it goes on.
 func (t *Task) Pause(ctx context.Context, left time.Duration) error {
 	_, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerProgress.With(t.worker), events.TaskProgressData{
-		TaskID: t.ID, PausedS: max(1, int((left+time.Second-1)/time.Second)), State: t.remembered(),
+		TaskID: t.ID, Run: t.run, PausedS: max(1, int((left+time.Second-1)/time.Second)), State: t.remembered(),
 	})
 	return err
 }
@@ -202,7 +205,7 @@ func (t *Task) Ask(ctx context.Context, question string, options ...string) (str
 	t.asking.Store(true)
 	defer t.asking.Store(false)
 	if _, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerAsk.With(t.worker), events.TaskNeedsInputData{
-		TaskID: t.ID, Question: question, Options: options,
+		TaskID: t.ID, Run: t.run, Question: question, Options: options,
 	}); err != nil {
 		return "", err
 	}
@@ -296,7 +299,7 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 	}
 
 	t := &Task{
-		TaskInfo: info, conn: conn, worker: worker,
+		TaskInfo: info, conn: conn, worker: worker, run: info.Claim,
 		answers: make(chan string, 1), instructions: make(chan Instruction),
 	}
 	t.Claim = ""
@@ -314,6 +317,10 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 	var cancelled atomic.Bool
 	go func() {
 		for c := range controls {
+			// No answer: the run it is for gives it.
+			if c.Req.Run != "" && c.Req.Run != t.run {
+				continue
+			}
 			switch c.Req.Action {
 			case events.ControlCancel:
 				cancelled.Store(true)
@@ -354,7 +361,7 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 	}
 	log.Debug("task accepted")
 	if info.HeartbeatMS > 0 {
-		go heartbeat(taskCtx, conn, worker, info.ID, time.Duration(info.HeartbeatMS)*time.Millisecond)
+		go heartbeat(taskCtx, t, time.Duration(info.HeartbeatMS)*time.Millisecond)
 	}
 
 	result, err := safeCall(taskCtx, t, fn)
@@ -377,33 +384,33 @@ func run(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, i
 		case errors.Is(taskCtx.Err(), context.DeadlineExceeded):
 			reason = "timed out"
 		}
-		reportFailed(rctx, conn, worker, log, info.ID, reason)
+		reportFailed(rctx, t, log, reason)
 	default:
 		raw, err := json.Marshal(result)
 		if err != nil {
-			reportFailed(rctx, conn, worker, log, info.ID, fmt.Sprintf("encode result: %v", err))
+			reportFailed(rctx, t, log, fmt.Sprintf("encode result: %v", err))
 			return
 		}
-		if _, err := bus.RequestThroughOutages(rctx, conn, events.WorkerDone.With(worker), events.TaskDoneData{TaskID: info.ID, Result: raw}); err != nil {
+		if _, err := bus.RequestThroughOutages(rctx, conn, events.WorkerDone.With(worker), events.TaskDoneData{TaskID: info.ID, Run: t.run, Result: raw}); err != nil {
 			// E.g. a result too large: fail the task instead of leaving it
 			// running until its timeout. If it is over, this fails too.
 			log.Warn("report task done", "err", err)
-			reportFailed(rctx, conn, worker, log, info.ID, fmt.Sprintf("report the result (%d bytes): %v", len(raw), err))
+			reportFailed(rctx, t, log, fmt.Sprintf("report the result (%d bytes): %v", len(raw), err))
 		}
 	}
 }
 
 // heartbeat tells the manager the task is still being worked on, until ctx
 // is cancelled.
-func heartbeat(ctx context.Context, conn *bus.Conn, worker, id string, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
+func heartbeat(ctx context.Context, t *Task, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			bus.Emit(conn, events.TaskAlive.With(worker), events.TaskAliveData{TaskID: id})
+		case <-tick.C:
+			bus.Emit(t.conn, events.TaskAlive.With(t.worker), events.TaskAliveData{TaskID: t.ID, Run: t.run})
 		}
 	}
 }
@@ -419,8 +426,8 @@ func safeCall(ctx context.Context, t *Task, fn Func) (result any, err error) {
 	return fn(ctx, t)
 }
 
-func reportFailed(ctx context.Context, conn *bus.Conn, worker string, log *slog.Logger, id, reason string) {
-	if _, err := bus.RequestThroughOutages(ctx, conn, events.WorkerFailed.With(worker), events.TaskFailedData{TaskID: id, Error: reason}); err != nil {
+func reportFailed(ctx context.Context, t *Task, log *slog.Logger, reason string) {
+	if _, err := bus.RequestThroughOutages(ctx, t.conn, events.WorkerFailed.With(t.worker), events.TaskFailedData{TaskID: t.ID, Run: t.run, Error: reason}); err != nil {
 		log.Warn("report task failed", "err", err)
 	}
 }

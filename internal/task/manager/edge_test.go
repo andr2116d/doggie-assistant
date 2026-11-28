@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ type fakeWorker struct {
 	t    *testing.T
 	conn *bus.Conn
 	ctx  context.Context
+	runs sync.Map // task ID -> the claim it was accepted with
 }
 
 func newFakeWorker(h *harness) *fakeWorker {
@@ -58,13 +60,22 @@ func (f *fakeWorker) serveControl(id string, onControl func(in bus.Incoming[even
 }
 
 func (f *fakeWorker) ask(id, question string) {
-	if _, err := bus.Request(f.ctx, f.conn, events.WorkerAsk.With(f.conn.Identity()), events.TaskNeedsInputData{TaskID: id, Question: question}); err != nil {
+	if _, err := bus.Request(f.ctx, f.conn, events.WorkerAsk.With(f.conn.Identity()), events.TaskNeedsInputData{TaskID: id, Run: f.run(id), Question: question}); err != nil {
 		f.t.Error(err)
 	}
 }
 
+// run is the claim the worker accepted task id with, which its reports
+// carry.
+func (f *fakeWorker) run(id string) string {
+	claim, _ := f.runs.Load(id)
+	s, _ := claim.(string)
+	return s
+}
+
 // claim accepts the task of a run request, without answering the request.
 func (f *fakeWorker) claim(in bus.Incoming[events.TaskInfo, events.Ack]) {
+	f.runs.Store(in.Req.ID, in.Req.Claim)
 	if _, err := bus.Request(f.ctx, f.conn, events.WorkerAccept.With(f.conn.Identity()), events.TaskClaim{TaskID: in.Req.ID, Claim: in.Req.Claim}); err != nil {
 		f.t.Error(err)
 	}
@@ -335,7 +346,7 @@ func TestAnswerThatFinishesTheTaskSucceeds(t *testing.T) {
 	f.serveRuns("test.quick", func(in bus.Incoming[events.TaskInfo, events.Ack]) {
 		id := in.Req.ID
 		f.serveControl(id, func(c bus.Incoming[events.TaskControl, events.Ack]) {
-			bus.Request(f.ctx, f.conn, events.WorkerDone.With(f.conn.Identity()), events.TaskDoneData{TaskID: id})
+			bus.Request(f.ctx, f.conn, events.WorkerDone.With(f.conn.Identity()), events.TaskDoneData{TaskID: id, Run: f.run(id)})
 			h.waitStatus(id, events.StatusDone) // done is recorded first...
 			c.Reply(events.Ack{})               // ...then the delivery is confirmed
 		})
@@ -391,7 +402,7 @@ func TestTaskStateIsNotShown(t *testing.T) {
 	f.serveRuns("test.keeps", func(in bus.Incoming[events.TaskInfo, events.Ack]) {
 		f.accept(in)
 		if _, err := bus.Request(f.ctx, f.conn, events.WorkerProgress.With(f.conn.Identity()), events.TaskProgressData{
-			TaskID: in.Req.ID, Message: "counting", State: json.RawMessage(`{"secret":"kept"}`),
+			TaskID: in.Req.ID, Run: in.Req.Claim, Message: "counting", State: json.RawMessage(`{"secret":"kept"}`),
 		}); err != nil {
 			t.Error(err)
 		}

@@ -260,7 +260,7 @@ func (m *Manager) Run(ctx context.Context) error {
 			// A beat is soon followed by another: one a busy shard has no
 			// room for is dropped, rather than holding up the others'.
 			if s := m.owner(b.Data.TaskID); s != nil {
-				s.tryDo(func() { s.beat(b.Data.TaskID, b.Under) })
+				s.tryDo(func() { s.beat(b.Data.TaskID, b.Under, b.Data.Run) })
 			}
 		}
 	})

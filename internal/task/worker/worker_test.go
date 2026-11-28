@@ -327,3 +327,43 @@ func TestInstructionsReachTheTask(t *testing.T) {
 		t.Errorf("the cancellation and the refusal took %s", took)
 	}
 }
+
+// A run takes only the controls for it, or for any run, and tells which
+// run it is in its reports: another run of the same task, under the same
+// worker, may be listening too.
+func TestRunTakesOnlyItsControls(t *testing.T) {
+	w, client := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failed := failures(t, ctx, client)
+	funcs := map[string]Func{
+		"test.block": blockUntilDone,
+		"test.fails": func(context.Context, *Task) (any, error) { return nil, errors.New("boom") },
+	}
+	if _, err := Start(ctx, w, discardLog(), funcs); err != nil {
+		t.Fatal(err)
+	}
+	sendRun(t, client, "test.block", events.TaskInfo{ID: "t1"})
+	stop := func(run string, wait time.Duration) error {
+		sctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		_, err := bus.Request(sctx, client, events.ControlTask.With("worker", "t1"), events.TaskControl{Action: events.ControlCancel, Run: run})
+		return err
+	}
+	if err := stop("claim-of-another-run", 300*time.Millisecond); err == nil {
+		t.Error("the run took a cancellation for another run")
+	}
+	if err := stop("claim-t1", 3*time.Second); err != nil {
+		t.Errorf("the run's own cancellation: %v", err)
+	}
+
+	sendRun(t, client, "test.fails", events.TaskInfo{ID: "t2"})
+	select {
+	case ev := <-failed:
+		if ev.TaskID != "t2" || ev.Run != "claim-t2" {
+			t.Errorf("failure = %+v, want t2 from run claim-t2", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no failure reported")
+	}
+}

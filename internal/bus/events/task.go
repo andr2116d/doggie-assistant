@@ -92,7 +92,8 @@ type TaskInfo struct {
 	// task.get and task.list leave it out.
 	State json.RawMessage `json:"state,omitempty"`
 	// HeartbeatMS tells the worker how often to send TaskAlive, and Claim is
-	// what it accepts the task with (see WorkerAccept). Resumed tells it the
+	// what it accepts the task with (see WorkerAccept) and then tells it
+	// apart with in every report (Run). Resumed tells it the
 	// task ran before a restart: it goes on from what the task last
 	// reported. They are set on run requests only.
 	HeartbeatMS int    `json:"heartbeat_ms,omitempty"`
@@ -110,7 +111,11 @@ type TaskRef struct {
 
 // TaskProgressData reports how a running task is doing.
 type TaskProgressData struct {
-	TaskID  string `json:"task_id"`
+	TaskID string `json:"task_id"`
+	// Run is the claim the reporting run accepted the task with, on a
+	// worker's reports only: it tells that run apart from an older one of
+	// the same worker. It is never logged.
+	Run     string `json:"run,omitempty"`
 	Message string `json:"message"`
 	// Percent is 0-100, or 0 when unknown.
 	Percent int `json:"percent,omitempty"`
@@ -131,7 +136,11 @@ type TaskProgressData struct {
 
 // TaskNeedsInputData is a question a task needs answered to continue.
 type TaskNeedsInputData struct {
-	TaskID   string   `json:"task_id"`
+	TaskID string `json:"task_id"`
+	// Run is the claim the reporting run accepted the task with, on a
+	// worker's reports only: it tells that run apart from an older one of
+	// the same worker. It is never logged.
+	Run      string   `json:"run,omitempty"`
 	Question string   `json:"question"`
 	Options  []string `json:"options,omitempty"`
 	// Redacted means the question and options of a sensitive task were
@@ -141,7 +150,11 @@ type TaskNeedsInputData struct {
 
 // TaskDoneData is a task's result.
 type TaskDoneData struct {
-	TaskID string          `json:"task_id"`
+	TaskID string `json:"task_id"`
+	// Run is the claim the reporting run accepted the task with, on a
+	// worker's reports only: it tells that run apart from an older one of
+	// the same worker. It is never logged.
+	Run    string          `json:"run,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 	// Redacted means the result of a sensitive task was left out of the
 	// event; only the manager keeps it.
@@ -151,6 +164,9 @@ type TaskDoneData struct {
 // TaskAliveData says a worker is still running a task.
 type TaskAliveData struct {
 	TaskID string `json:"task_id"`
+	// Run is the claim the run accepted the task with: only the beats of
+	// the run that has the task keep it alive.
+	Run string `json:"run,omitempty"`
 }
 
 // TaskAlive is sent by workers for every task they run, every HeartbeatMS,
@@ -170,6 +186,10 @@ type TaskRunningData struct {
 type TaskFailedData struct {
 	TaskID string `json:"task_id"`
 	Error  string `json:"error"`
+	// Run is the claim the reporting run accepted the task with, on a
+	// worker's reports only: it tells that run apart from an older one of
+	// the same worker. It is never logged.
+	Run string `json:"run,omitempty"`
 }
 
 // TaskCancelledData explains why a task was cancelled.
@@ -271,8 +291,12 @@ const (
 // TaskControl is sent by the manager to the worker running a task.
 type TaskControl struct {
 	Action TaskControlAction `json:"action"`
-	Answer string            `json:"answer,omitempty"`
-	Reason string            `json:"reason,omitempty"`
+	// Run is the claim of the run the control is for: another run of the
+	// task under the same worker leaves it to that one. Empty, when the
+	// manager doesn't know the run after a restart, it is for any run.
+	Run    string `json:"run,omitempty"`
+	Answer string `json:"answer,omitempty"`
+	Reason string `json:"reason,omitempty"`
 	// Instruction is what a ControlInstruct tells the task.
 	Instruction json.RawMessage `json:"instruction,omitempty"`
 }

@@ -52,10 +52,14 @@ brain:
   history_turns: 20
   # Upper bound for one turn of the LLM, tool calls included (5s-10m).
   turn_timeout: "90s"
-  # LLM processes kept started ahead, so a turn needn't wait for one (0-4).
-  # A conversation keeps its own process between turns, so one is enough for
-  # those that start; each takes about 200 MB of memory.
+  # LLM processes that run at least, started ahead so a turn needn't wait
+  # for one (0-4); a conversation's kept process counts. Each takes about
+  # 300 MB of memory; 0 saves it, and a conversation starts ~0.3 s slower.
   warm: 1
+  # Conversations that keep their LLM process between turns (0-4), up to 55
+  # minutes idle: their turns send only what is new, for fewer tokens. Each
+  # takes about 300 MB of memory while kept.
+  keep: 1
   claudecode:
     # The claude executable. Use an absolute path if it is not in PATH (e.g.
     # when DOGGIE runs as a service).

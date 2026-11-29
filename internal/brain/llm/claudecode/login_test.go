@@ -362,3 +362,21 @@ func TestVerifyTokenTimesOut(t *testing.T) {
 	}
 	waitFor(t, "the child to die", func() bool { return !processAlive(pid) })
 }
+
+// The CLI checks for no updates and sends no telemetry, whatever the
+// environment DOGGIE runs in says, with either login.
+func TestCLIStaysQuiet(t *testing.T) {
+	const quiet = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+	for _, token := range []string{"", goodToken} {
+		env := childEnv([]string{"HOME=/home/owner", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=0"}, token, "/cfg")
+		n := 0
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=") {
+				n++
+			}
+		}
+		if n != 1 || !slices.Contains(env, quiet) {
+			t.Errorf("token %q: env %q, want %s once", token, env, quiet)
+		}
+	}
+}

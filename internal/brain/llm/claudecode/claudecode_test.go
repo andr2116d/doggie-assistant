@@ -311,8 +311,8 @@ func TestCLIIsLockedDown(t *testing.T) {
 	if r.MCPMode != 0o600 || !strings.Contains(r.MCPConfig, o.Tools.URL()) || !strings.Contains(r.MCPConfig, `"Authorization":"Bearer `) {
 		t.Errorf("mcp config %o: %s", r.MCPMode, r.MCPConfig)
 	}
-	if !slices.Equal(r.Env, []string{"DOGGIE_TEST_KEEP=kept"}) {
-		t.Errorf("env = %q, want only DOGGIE_TEST_KEEP", r.Env)
+	if !slices.Equal(r.Env, []string{"DOGGIE_TEST_KEEP=kept", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}) {
+		t.Errorf("env = %q, want only DOGGIE_TEST_KEEP and the CLI kept quiet", r.Env)
 	}
 	if r.Cwd != p.cwd && !strings.HasSuffix(r.Cwd, p.cwd) { // macOS may add /private
 		t.Errorf("cwd = %q, want %q", r.Cwd, p.cwd)

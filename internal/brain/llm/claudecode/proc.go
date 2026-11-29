@@ -130,9 +130,10 @@ func (p *Provider) args(cfgFile string) []string {
 // or with a token, the backup login and its own config directory.
 // Nothing else of the CLI's own reaches it: started from a Claude Code
 // session, DOGGIE would pass on that session's variables, and the CLI
-// would take itself for part of it.
+// would take itself for part of it. Nor does the CLI check for updates or
+// send telemetry: each of its processes would, for nothing DOGGIE uses.
 func childEnv(env []string, token, configDir string) []string {
-	out := make([]string, 0, len(env)+2)
+	out := make([]string, 0, len(env)+3)
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
 		ownersLogin := name == "CLAUDE_CODE_OAUTH_TOKEN" || name == "CLAUDE_CONFIG_DIR"
@@ -144,6 +145,7 @@ func childEnv(env []string, token, configDir string) []string {
 		}
 		out = append(out, kv)
 	}
+	out = append(out, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
 	if token != "" {
 		out = append(out, "CLAUDE_CODE_OAUTH_TOKEN="+token, "CLAUDE_CONFIG_DIR="+configDir)
 	}

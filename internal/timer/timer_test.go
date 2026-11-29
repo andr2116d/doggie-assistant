@@ -269,7 +269,7 @@ func TestTimerWaitsForATimeOfDay(t *testing.T) {
 	if !info.EndsAt.Equal(target) {
 		t.Fatalf("the timer ends at %v, want %v", info.EndsAt, target)
 	}
-	ahead.Store(int64(target.Sub(time.Now()) - time.Second))
+	ahead.Store(int64(time.Until(target) - time.Second))
 	time.Sleep(20 * time.Millisecond)
 	if info := get(t, c, id); info.Status != events.StatusRunning {
 		t.Fatalf("the timer is %s before its time", info.Status)

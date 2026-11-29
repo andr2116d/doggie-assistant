@@ -60,3 +60,20 @@ brain:
     # The claude executable. Use an absolute path if it is not in PATH (e.g.
     # when DOGGIE runs as a service).
     command: "claude"
+
+# Sounds DOGGIE plays where you are, as in the chat when a timer ends. They
+# play on the machine the chat runs on; over SSH the terminal's bell rings
+# instead.
+sounds:
+  # The sound a timer ends with, unless you ask for another: one of DOGGIE's
+  # own (bell, chime, alarm) or of yours below.
+  timer: "bell"
+  # How long a sound plays at most (1s-10m); any key in the chat stops it.
+  max_play: "30s"
+  # Your own sounds, by name (lowercase letters, digits, - and _): a file on
+  # this machine, absolute or from ~/, or an https URL, fetched once and
+  # kept. DOGGIE can pick one by its name when you ask, e.g. "wake me with
+  # the rooster". One that can't play has the bell stand in.
+  own: {}
+  #   rooster: "https://example.com/sounds/rooster.mp3"
+  #   song: "~/Music/song.mp3"

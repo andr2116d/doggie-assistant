@@ -38,6 +38,9 @@ var (
 
 var builtins = []Sound{Bell, Chime, Alarm}
 
+// Name is what the sound is called.
+func (s Sound) Name() string { return s.name }
+
 func synthesized(name string, synth func() []float64) Sound {
 	return Sound{name: name, wav: sync.OnceValue(func() []byte { return encodeWAV(synth()) })}
 }

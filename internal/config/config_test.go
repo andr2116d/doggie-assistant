@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +179,36 @@ func TestLoad(t *testing.T) {
 		{name: "short turn timeout", content: "brain:\n  turn_timeout: 1s\n", wantErr: "turn_timeout"},
 		{name: "long turn timeout", content: "brain:\n  turn_timeout: 11m\n", wantErr: "turn_timeout"},
 		{name: "empty claude command", content: "brain:\n  claudecode:\n    command: \"\"\n", wantErr: "claudecode.command"},
+		{
+			name:    "sound defaults",
+			content: "",
+			check: func(t *testing.T, cfg Config) {
+				if s := cfg.Sounds; s.Timer != "bell" || s.MaxPlay != 30*time.Second || len(s.Own) != 0 {
+					t.Errorf("unexpected sounds: %+v", s)
+				}
+			},
+		},
+		{
+			name:    "own sounds",
+			content: "sounds:\n  timer: rooster\n  max_play: 2m\n  own:\n    rooster: https://example.com/rooster.mp3\n    song: ~/Music/song.mp3\n    tune: /srv/tune.ogg\n",
+			check: func(t *testing.T, cfg Config) {
+				home, _ := os.UserHomeDir()
+				s := cfg.Sounds
+				if s.Timer != "rooster" || s.MaxPlay != 2*time.Minute || s.Own["rooster"] != "https://example.com/rooster.mp3" ||
+					s.Own["song"] != filepath.Join(home, "Music", "song.mp3") || s.Own["tune"] != "/srv/tune.ogg" {
+					t.Errorf("unexpected sounds: %+v", s)
+				}
+			},
+		},
+		{name: "timer sound unknown", content: "sounds:\n  timer: gong\n", wantErr: "sounds.timer"},
+		{name: "sound named as DOGGIE's", content: "sounds:\n  own:\n    bell: /a.mp3\n", wantErr: "sounds.own.bell"},
+		{name: "sound with a bad name", content: "sounds:\n  own:\n    \"My Song\": /a.mp3\n", wantErr: "name must be"},
+		{name: "sound at a relative path", content: "sounds:\n  own:\n    song: Music/a.mp3\n", wantErr: "absolute path"},
+		{name: "sound over http", content: "sounds:\n  own:\n    song: http://example.com/a.mp3\n", wantErr: "https"},
+		{name: "sound at a bad URL", content: "sounds:\n  own:\n    song: \"https://\"\n", wantErr: "valid URL"},
+		{name: "too many sounds", content: "sounds:\n  own:\n" + manySounds(maxOwnSounds+1), wantErr: "at most"},
+		{name: "short max play", content: "sounds:\n  max_play: 500ms\n", wantErr: "max_play"},
+		{name: "long max play", content: "sounds:\n  max_play: 11m\n", wantErr: "max_play"},
 		{name: "bad listen", content: "bus:\n  listen: \"4222\"\n", wantErr: "bus.listen"},
 		{name: "bad event log", content: "bus:\n  event_log:\n    max_size_mb: 0\n", wantErr: "event_log"},
 		{name: "invalid level", content: "log:\n  level: loud\n", wantErr: "log.level"},
@@ -198,6 +229,14 @@ func TestLoad(t *testing.T) {
 			tt.check(t, cfg)
 		})
 	}
+}
+
+func manySounds(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "    s%d: /s%d.mp3\n", i, i)
+	}
+	return b.String()
 }
 
 func TestLoadExplicitMissingIsError(t *testing.T) {

@@ -32,6 +32,7 @@ type Config struct {
 	Log      Log    `yaml:"log"`
 	Bus      Bus    `yaml:"bus"`
 	Brain    Brain  `yaml:"brain"`
+	Sounds   Sounds `yaml:"sounds"`
 
 	// File is the resolved config file path.
 	File string `yaml:"-"`
@@ -140,6 +141,7 @@ func Default() Config {
 			Warm:         1,
 			ClaudeCode:   ClaudeCode{Command: "claude"},
 		},
+		Sounds: defaultSounds(),
 	}
 }
 
@@ -164,6 +166,9 @@ func Load(path string) (Config, error) {
 	case err == nil:
 		if err := decode(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if err := cfg.Sounds.expand(); err != nil {
+			return cfg, err
 		}
 	case errors.Is(err, fs.ErrNotExist) && !explicit:
 		cfg.UsingDefaults = true
@@ -211,6 +216,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.Owner.About) > maxProfileText || len(c.Assistant.Persona) > maxProfileText {
 		return fmt.Errorf("config: owner.about and assistant.persona must be at most %d bytes", maxProfileText)
+	}
+	if err := c.Sounds.validate(); err != nil {
+		return err
 	}
 	return c.Brain.validate()
 }

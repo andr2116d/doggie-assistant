@@ -35,6 +35,7 @@ func TestSystemFull(t *testing.T) {
 		Persona:       "A calm butler with a dry sense of humor.",
 		Language:      "es",
 		Model:         " Claude Sonnet, by Anthropic ",
+		Sounds:        []string{"bell", "chime", "alarm", "rooster"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +51,7 @@ func TestSystemMinimal(t *testing.T) {
 	}
 	golden(t, "system_minimal.golden", got)
 	checkClean(t, got)
-	for _, absent := range []string{"# About", "# Your persona", "The owner wrote", "Right now it is", "right now you think with"} {
+	for _, absent := range []string{"# About", "# Your persona", "The owner wrote", "Right now it is", "right now you think with", "usual sound"} {
 		if strings.Contains(got, absent) {
 			t.Errorf("minimal prompt has %q", absent)
 		}

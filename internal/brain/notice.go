@@ -17,31 +17,39 @@ import (
 // timer ended. It is logged as a turn of its own, so the conversation keeps
 // it and the LLM learns of it on its next turn.
 
-// noticeOf returns the fixed words for a task event, if it is told with
-// them: a timer that ended. Anything else is left to the LLM.
-func (b *Brain) noticeOf(in events.TurnInput) (string, bool) {
+// notice is what a notice says, and the sound it rings with, by name.
+type notice struct {
+	text, sound string
+}
+
+// noticeOf returns the notice for a task event, if it is told with fixed
+// words: a timer that ended. Anything else is left to the LLM.
+func (b *Brain) noticeOf(in events.TurnInput) (notice, bool) {
 	t := in.Task
 	if t == nil || t.Type != events.TaskDone.Type() || t.Kind != events.KindTimer.Name {
-		return "", false
+		return notice{}, false
 	}
 	var r events.TimerResult
 	if json.Unmarshal(t.Result, &r) != nil || r.Seconds < 1 || r.Seconds > int(events.MaxTimer/time.Second) {
-		return "", false
+		return notice{}, false
 	}
-	text := prompts.TimerOver(b.opts.Language, label(r.Label), time.Duration(r.Seconds)*time.Second)
+	n := notice{text: prompts.TimerOver(b.opts.Language, label(r.Label), time.Duration(r.Seconds)*time.Second), sound: b.opts.TimerSound}
 	if r.At != "" {
 		hour, minute, ok := events.ParseClock(r.At)
 		if !ok {
-			return "", false
+			return notice{}, false
 		}
-		text = prompts.ClockReached(b.opts.Language, label(r.Label), hour, minute)
+		n.text = prompts.ClockReached(b.opts.Language, label(r.Label), hour, minute)
 	}
 	// A timer fails once its timeout passes, so it can't be later than
 	// that; subtracting can't overflow as adding a huge late_s would.
 	if r.LateS > 0 && r.LateS <= int(events.KindTimer.Timeout/time.Second)-r.Seconds {
-		text += prompts.Late(b.opts.Language, time.Duration(r.LateS)*time.Second)
+		n.text += prompts.Late(b.opts.Language, time.Duration(r.LateS)*time.Second)
 	}
-	return text, true
+	if r.Sound != "" {
+		n.sound = r.Sound
+	}
+	return n, true
 }
 
 // label is a timer's label as it is said: on one line, without control
@@ -62,15 +70,15 @@ type lateTurn struct {
 	rec events.BrainTurnData
 }
 
-// tell says text to th's user now, even while a turn of the thread runs,
+// tell says n to th's user now, even while a turn of the thread runs,
 // and records it as the turn that answered in. The LLM hears of it on its
 // next turn: one already running was written without knowing, so the
 // notice goes after it.
-func (b *Brain) tell(ctx context.Context, th *thread, in events.TurnInput, text string) {
+func (b *Brain) tell(ctx context.Context, th *thread, in events.TurnInput, n notice) {
 	job := turnJob{thread: th.id, channel: th.channel, inputs: []events.TurnInput{in}, started: time.Now()}
 	rec := events.BrainTurnData{
 		ThreadID: job.thread, Channel: job.channel, Inputs: loggable(job.inputs),
-		Replies: []string{text}, Notice: true,
+		Replies: []string{n.text}, Notice: true,
 	}
 	// Now, not once it is logged: a turn starting meanwhile must know.
 	if th.busy {
@@ -82,16 +90,16 @@ func (b *Brain) tell(ctx context.Context, th *thread, in events.TurnInput, text 
 	results := b.results
 	go func() {
 		defer b.turns.Done()
-		logged := b.notify(job, rec)
+		logged := b.notify(job, rec, n.sound)
 		b.do(ctx, results, func() { b.logged(th, logged, rec) })
 	}()
 }
 
-// notify says a notice and logs its turn, returning where. It runs outside
-// the Run loop and touches no brain state.
-func (b *Brain) notify(job turnJob, rec events.BrainTurnData) bus.Meta {
+// notify says a notice, ringing with sound, and logs its turn, returning
+// where. It runs outside the Run loop and touches no brain state.
+func (b *Brain) notify(job turnJob, rec events.BrainTurnData, sound string) bus.Meta {
 	cause := job.inputs[0].EventID
-	b.speak(job, events.SpeakData{Text: rec.Replies[0], Alert: true}, cause)
+	b.speak(job, events.SpeakData{Text: rec.Replies[0], Alert: true, Sound: sound}, cause)
 	ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
 	defer cancel()
 	logged, err := bus.Publish(ctx, b.conn, events.BrainTurn, rec, bus.CausedBy(cause))

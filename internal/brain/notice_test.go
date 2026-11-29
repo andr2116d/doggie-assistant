@@ -107,6 +107,25 @@ func TestTimerEndingDuringATurnIsToldAtOnce(t *testing.T) {
 	}
 }
 
+// A timer's end rings with the sound it asked for, or else the config's.
+func TestTimerEndRingsWithItsSound(t *testing.T) {
+	h := newHarness(t, Options{Language: "es", TimerSound: "chime"})
+	h.say("th", "terminal", "hola")
+	h.nextTurn()
+	h.nextSpeak()
+	for _, tt := range []struct{ input, want string }{
+		{`{"seconds":180,"label":"té"}`, "chime"},
+		{`{"seconds":180,"label":"té","sound":"rooster"}`, "rooster"},
+	} {
+		h.startTimer("th", tt.input)
+		h.release <- struct{}{}
+		if said := h.nextSpeak(); said.Data.Sound != tt.want || !said.Data.Alert {
+			t.Errorf("%s rang with %q (alert %v), want %q", tt.input, said.Data.Sound, said.Data.Alert, tt.want)
+		}
+		h.nextTurn()
+	}
+}
+
 // A timer that waited for a time of day says the time, not how long it
 // counted.
 func TestTimeOfDayIsToldByItsClock(t *testing.T) {

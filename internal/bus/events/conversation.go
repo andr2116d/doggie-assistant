@@ -32,6 +32,9 @@ type SpeakData struct {
 	// Alert asks for the user's attention, e.g. a timer ended: a channel
 	// may ring as it says the text.
 	Alert bool `json:"alert,omitempty"`
+	// Sound is what an alert rings with, by name, as the user's config
+	// calls it; empty means the channel's usual sound.
+	Sound string `json:"sound,omitempty"`
 }
 
 // SpeakDeltaData is a piece of a text block as the LLM writes it.

@@ -28,6 +28,8 @@ type Persona struct {
 	// Model is the language model the assistant thinks with, as it names
 	// it when asked, e.g. "Claude Sonnet, by Anthropic". Optional.
 	Model string
+	// Sounds are the names of the sounds a timer may end with. Optional.
+	Sounds []string
 }
 
 // System returns the system prompt for p.
@@ -45,6 +47,7 @@ func System(p Persona) (string, error) {
 		Persona:       strings.TrimSpace(p.Persona),
 		Language:      LanguageName(p.Language),
 		Model:         strings.TrimSpace(p.Model),
+		Sounds:        p.Sounds,
 	}
 
 	var b strings.Builder

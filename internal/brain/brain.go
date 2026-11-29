@@ -70,6 +70,9 @@ type Options struct {
 	// Language is the language DOGGIE speaks (BCP 47), for what it says
 	// when the LLM can't, e.g. once its usage limit is spent.
 	Language string
+	// TimerSound is the sound a timer's end rings with, by name, unless
+	// the timer asked for another. Empty leaves it to the channel.
+	TimerSound string
 }
 
 // Brain is the brain component.
@@ -575,8 +578,8 @@ func (b *Brain) taskEvent(ctx context.Context, info events.TaskInfo, env bus.Env
 		}
 		in.Task.Question, in.Task.Options = d.Question, d.Options
 	}
-	if text, ok := b.noticeOf(in); ok {
-		b.tell(ctx, th, in, text)
+	if n, ok := b.noticeOf(in); ok {
+		b.tell(ctx, th, in, n)
 		return
 	}
 	b.enqueue(th, in)

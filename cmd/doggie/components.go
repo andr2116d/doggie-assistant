@@ -149,6 +149,7 @@ func newBrain(d deps) (supervisor.Component, error) {
 		Persona:       d.cfg.Assistant.Persona,
 		Language:      d.cfg.Language,
 		Model:         claudecode.ModelName(d.cfg.Brain.Model),
+		Sounds:        sound.Names(d.cfg.Sounds.Own),
 	})
 	if err != nil {
 		return nil, err
@@ -166,6 +167,7 @@ func newBrain(d deps) (supervisor.Component, error) {
 	return brain.New(d.conn, d.log, brain.Options{
 		HistoryTurns: bc.HistoryTurns,
 		Language:     d.cfg.Language,
+		TimerSound:   d.cfg.Sounds.Timer,
 		NewProvider: func(tools *mcp.Server) (llm.Brain, func(), error) {
 			p, err := claudecode.New(claudecode.Options{
 				Command:     bc.ClaudeCode.Command,

@@ -1,6 +1,7 @@
 BIN     := bin/doggie
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -X main.version=$(VERSION)
+# -s -w drop the debug info: a third smaller, and panics still show their stack.
+LDFLAGS := -s -w -X main.version=$(VERSION)
 # Where make install puts doggie: ~/.local/bin by default, which needs no
 # root. E.g. make install PREFIX=/usr/local.
 PREFIX  ?= $(HOME)/.local

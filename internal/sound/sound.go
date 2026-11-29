@@ -1,6 +1,7 @@
-// Package sound plays DOGGIE's own sounds on this machine's speakers. It
-// hands them to the system's player, so it needs no audio library, and it
-// doesn't depend on a terminal's bell, which most terminals keep silent.
+// Package sound plays sounds on this machine's speakers, by name: DOGGIE's
+// own, and the user's, from a file or a URL. It hands them to the system's
+// player, so it needs no audio library, and it doesn't depend on a
+// terminal's bell, which many terminals keep silent.
 package sound
 
 import (
@@ -17,84 +18,106 @@ import (
 	"sync"
 )
 
-// Sound is one of DOGGIE's sounds.
+// Sound is a sound that can be played: one of DOGGIE's own or a file.
 type Sound struct {
 	name string
-	wav  func() []byte
+	wav  func() []byte // DOGGIE's own sound
+	path string        // or the file it is in
 }
 
-// Bell is a small bell struck once, to call the user to something that
-// just happened.
-var Bell = Sound{name: "bell", wav: sync.OnceValue(func() []byte { return encodeWAV(bell()) })}
+// DOGGIE's own sounds.
+var (
+	// Bell is a small bell struck once: what plays when nothing else is
+	// asked for, or what was can't be played.
+	Bell = synthesized("bell", bell)
+	// Chime is two softer notes, as a door chime.
+	Chime = synthesized("chime", chime)
+	// Alarm is three pairs of quick beeps, the most urgent.
+	Alarm = synthesized("alarm", alarm)
+)
 
-// ErrNoPlayer means this machine has none of the players a sound is
-// handed to.
-var ErrNoPlayer = errors.New("sound: no sound player found")
+var builtins = []Sound{Bell, Chime, Alarm}
 
-// Play plays s and returns once it has been heard, or why it couldn't be.
-func Play(ctx context.Context, s Sound) error {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return fmt.Errorf("sound: %w", err)
+func synthesized(name string, synth func() []float64) Sound {
+	return Sound{name: name, wav: sync.OnceValue(func() []byte { return encodeWAV(synth()) })}
+}
+
+// Builtin reports whether name is one of DOGGIE's own sounds.
+func Builtin(name string) bool {
+	_, ok := builtin(name)
+	return ok
+}
+
+func builtin(name string) (Sound, bool) {
+	for _, s := range builtins {
+		if s.name == name {
+			return s, true
+		}
 	}
-	path, err := s.file(filepath.Join(cache, "doggie", "sounds"))
-	if err != nil {
-		return err
+	return Sound{}, false
+}
+
+// play plays s and returns once it has been heard, or why it couldn't be.
+// DOGGIE's own sounds are kept in dir for the player to read.
+func play(ctx context.Context, s Sound, dir string) error {
+	path := s.path
+	if s.wav != nil {
+		var err error
+		if path, err = s.file(dir); err != nil {
+			return err
+		}
 	}
 	name, args, ok := player(path)
 	if !ok {
 		return ErrNoPlayer
 	}
 	if out, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err() // stopped, not failed
+		}
 		return fmt.Errorf("sound: %s: %w: %s", name, err, bytes.TrimSpace(out))
 	}
 	return nil
 }
 
-// file is where s is kept in dir for a player to read, written there the
-// first time. Its name changes with what it sounds like, so a changed
-// sound is never played from an old file.
+// ErrNoPlayer means this machine has none of the players a sound is
+// handed to.
+var ErrNoPlayer = errors.New("sound: no sound player found")
+
+// file is where s, one of DOGGIE's own, is kept in dir for a player to
+// read, written there the first time. Its name changes with what it sounds
+// like, so a changed sound is never played from an old file.
 func (s Sound) file(dir string) (string, error) {
 	data := s.wav()
 	path := filepath.Join(dir, fmt.Sprintf("%s-%08x.wav", s.name, crc32.ChecksumIEEE(data)))
 	if info, err := os.Stat(path); err == nil && info.Size() == int64(len(data)) {
 		return path, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("sound: %w", err)
-	}
-	// Whole or not at all: a player may read it while another chat writes.
-	f, err := os.CreateTemp(dir, s.name+"-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("sound: %w", err)
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
+	if err := keep(dir, path, bytes.NewReader(data), int64(len(data))); err != nil {
 		return "", fmt.Errorf("sound: keep %s: %w", s.name, err)
 	}
 	return path, nil
 }
 
-// player is the command that plays the WAV file at path on this machine,
-// if it has one.
+// player is the command that plays the audio file at path on this machine,
+// if it has one. Each system's own player comes first; on Linux, those
+// that play any format before those that play only some.
 func player(path string) (string, []string, bool) {
 	var tries [][]string
 	switch runtime.GOOS {
 	case "darwin":
 		tries = [][]string{{"afplay", path}}
 	case "windows":
+		// It plays only WAV files.
 		quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
 		tries = [][]string{{"powershell", "-NoProfile", "-NonInteractive", "-Command",
 			"(New-Object Media.SoundPlayer " + quoted + ").PlaySync()"}}
 	default:
-		tries = [][]string{{"pw-play", path}, {"paplay", path}, {"aplay", "-q", path}}
+		tries = [][]string{
+			{"mpv", "--no-config", "--no-video", "--no-terminal", "--", path},
+			{"ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path},
+			{"pw-play", path}, {"paplay", path}, {"aplay", "-q", path},
+		}
 	}
 	for _, t := range tries {
 		if _, err := exec.LookPath(t[0]); err == nil {

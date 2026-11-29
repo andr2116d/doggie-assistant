@@ -86,8 +86,10 @@ func OpenScreen(in, out *os.File, opts ScreenOptions) (*Screen, error) {
 		return nil, err
 	}
 	opts.Colors = DetectProfile(os.Getenv)
-	if os.Getenv("SSH_CONNECTION") == "" { // else the speakers here aren't the user's
-		opts.Bell = func(ctx context.Context) error { return sound.Play(ctx, sound.Bell) }
+	dir, err := sound.Dir()
+	if err == nil && os.Getenv("SSH_CONNECTION") == "" { // else the speakers here aren't the user's
+		sounds := sound.NewLibrary(nil, dir)
+		opts.Bell = func(ctx context.Context) error { return sounds.Play(ctx, "bell") }
 	}
 	return NewScreen(t, opts), nil
 }

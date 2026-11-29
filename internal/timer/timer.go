@@ -1,10 +1,11 @@
 // Package timer provides the timer task kind:
 //
-//	timer {"seconds": N, "label": "..."}
-//	timer {"at": "HH:MM", "label": "..."}
+//	timer {"seconds": N, "label": "...", "sound": "..."}
+//	timer {"at": "HH:MM", "label": "...", "sound": "..."}
 //
 // counts N seconds from the moment the task was asked for, or waits for
-// the next time the owner's clock shows HH:MM, and ends. The task tells
+// the next time the owner's clock shows HH:MM, and ends, telling the sound
+// it was asked to end with, if any. The task tells
 // when it will end, so whoever shows it counts down alone. While it runs it
 // can be told to count longer or shorter, to pause and to go on:
 //
@@ -18,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -41,11 +44,14 @@ type Timer struct {
 	now    func() time.Time
 	// loc is the owner's time zone, where a time of day is read.
 	loc *time.Location
+	// sounds are the names of the sounds a timer may end with.
+	sounds []string
 }
 
-// New returns the timer worker.
-func New(conn *bus.Conn, log *slog.Logger) *Timer {
-	return &Timer{conn: conn, log: log, second: time.Second, check: clockCheck, now: time.Now, loc: time.Local}
+// New returns the timer worker. A timer may end with any of sounds, by
+// name.
+func New(conn *bus.Conn, log *slog.Logger, sounds []string) *Timer {
+	return &Timer{conn: conn, log: log, second: time.Second, check: clockCheck, now: time.Now, loc: time.Local, sounds: sounds}
 }
 
 // Name implements supervisor.Component.
@@ -126,6 +132,11 @@ func (t *Timer) begin(ctx context.Context, task *worker.Task, in *events.TimerRe
 	}
 	// One interrupted before it told anything starts over.
 	if !resumed || task.EndsAt.IsZero() && task.PausedS == 0 {
+		// Once begun, it keeps its sound, even if the sound is gone by
+		// its end: the bell stands in for it then.
+		if in.Sound != "" && !slices.Contains(t.sounds, in.Sound) {
+			return nil, fmt.Errorf("no sound is called %q: it can be %s", in.Sound, strings.Join(t.sounds, ", "))
+		}
 		if ends.After(c.latest) {
 			return nil, fmt.Errorf("it would end after %s, the latest its time limit lets it", t.clock(c.latest))
 		}

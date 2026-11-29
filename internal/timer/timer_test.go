@@ -91,7 +91,7 @@ func (h *harness) startManager() {
 
 func (h *harness) startTimer(tune func(*Timer)) {
 	h.stopTimer = h.start("timer", func(ctx context.Context, c *bus.Conn) error {
-		tm := New(c, h.log)
+		tm := New(c, h.log, []string{"bell", "chime", "alarm", "rooster"})
 		tune(tm)
 		return tm.Run(ctx)
 	})
@@ -196,6 +196,15 @@ func TestTimerEndsWhenItsTimeIsOver(t *testing.T) {
 	}
 }
 
+// A timer asked to end with a sound tells it when it ends.
+func TestTimerTellsItsSound(t *testing.T) {
+	c := setup(t, shortSeconds)
+	info := waitFor(t, c, start(t, c, `{"seconds":1,"sound":"rooster"}`), "done", is(events.StatusDone))
+	if string(info.Result) != `{"seconds":1,"sound":"rooster"}` {
+		t.Errorf("Result = %s, want its sound", info.Result)
+	}
+}
+
 func TestTimerRejectsBadInput(t *testing.T) {
 	c := setup(t, shortSeconds)
 	long := `{"seconds":1,"label":"` + strings.Repeat("ñ", events.MaxTimerLabel+1) + `"}`
@@ -205,6 +214,10 @@ func TestTimerRejectsBadInput(t *testing.T) {
 		if info.Error == "" {
 			t.Errorf("%s: failed without a reason", input)
 		}
+	}
+	info := waitFor(t, c, start(t, c, `{"seconds":1,"sound":"gong"}`), "failed", is(events.StatusFailed))
+	if !strings.Contains(info.Error, `no sound is called "gong": it can be bell, chime, alarm, rooster`) {
+		t.Errorf("an unknown sound failed with %q, want the sounds it can be", info.Error)
 	}
 	// The longest label and time are fine.
 	id := start(t, c, `{"seconds":86340,"label":"`+strings.Repeat("ñ", events.MaxTimerLabel)+`"}`)

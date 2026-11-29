@@ -15,6 +15,7 @@ import (
 	"github.com/andr2116d/doggie-assistant/internal/demo"
 	"github.com/andr2116d/doggie-assistant/internal/heartbeat"
 	"github.com/andr2116d/doggie-assistant/internal/mcp"
+	"github.com/andr2116d/doggie-assistant/internal/sound"
 	"github.com/andr2116d/doggie-assistant/internal/supervisor"
 	"github.com/andr2116d/doggie-assistant/internal/task/manager"
 	"github.com/andr2116d/doggie-assistant/internal/timer"
@@ -44,7 +45,7 @@ func factories() []factory {
 			return manager.New(d.conn, d.log, manager.DefaultOptions()), nil
 		}},
 		{name: "timer", build: func(d deps) (supervisor.Component, error) {
-			return timer.New(d.conn, d.log), nil
+			return timer.New(d.conn, d.log, sound.Names(d.cfg.Sounds.Own)), nil
 		}},
 		{name: "demo", build: func(d deps) (supervisor.Component, error) {
 			return demo.New(d.conn, d.log), nil

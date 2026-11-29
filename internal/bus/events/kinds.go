@@ -94,7 +94,8 @@ var KindTimer = TaskKind{
 		"properties": {
 			"seconds": {"type": "integer", "minimum": 1, "maximum": %d, "description": "How long to count."},
 			"at": {"type": "string", "pattern": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$", "description": "The time of day to wait for, in the user's time zone and 24 hours, e.g. \"19:30\": the next time the clock shows it."},
-			"label": {"type": "string", "maxLength": %d, "description": "What the timer is for, e.g. \"tea\"."}
+			"label": {"type": "string", "maxLength": %d, "description": "What the timer is for, e.g. \"tea\"."},
+			"sound": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$", "description": "The sound it ends with, by name, one of the user's sounds you were told: only when the user asks for one. Leave it out for the usual one."}
 		},
 		"oneOf": [{"required": ["seconds"]}, {"required": ["at"]}],
 		"additionalProperties": false
@@ -123,6 +124,9 @@ type TimerResult struct {
 	Seconds int    `json:"seconds"`
 	At      string `json:"at,omitempty"`
 	Label   string `json:"label,omitempty"`
+	// Sound is the sound the timer ends with, by name, when it was asked
+	// for one; empty means the usual one.
+	Sound string `json:"sound,omitempty"`
 	// LateS is how long after its time the timer ended, in seconds, when
 	// it was late enough to matter: DOGGIE was off, or the machine asleep.
 	LateS int `json:"late_s,omitempty"`

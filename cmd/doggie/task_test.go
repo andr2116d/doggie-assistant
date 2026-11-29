@@ -13,6 +13,7 @@ import (
 	"github.com/andr2116d/doggie-assistant/internal/bus"
 	"github.com/andr2116d/doggie-assistant/internal/bus/events"
 	"github.com/andr2116d/doggie-assistant/internal/demo"
+	"github.com/andr2116d/doggie-assistant/internal/sound"
 	"github.com/andr2116d/doggie-assistant/internal/task/manager"
 	"github.com/andr2116d/doggie-assistant/internal/timer"
 )
@@ -41,7 +42,7 @@ func taskEnv(t *testing.T) *bus.Conn {
 	t.Cleanup(cancel)
 	go manager.New(connect("tasks"), log, manager.DefaultOptions()).Run(ctx)
 	go demo.New(connect("demo"), log).Run(ctx)
-	go timer.New(connect("timer"), log).Run(ctx)
+	go timer.New(connect("timer"), log, sound.Names(nil)).Run(ctx)
 
 	client := connect("cli")
 	deadline := time.Now().Add(5 * time.Second)

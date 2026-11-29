@@ -32,6 +32,8 @@ var spanish = translator{
 	"could not start DOGGIE here: %v":                      "no pude arrancar DOGGIE aquí: %v",
 	"doggie run is taking DOGGIE over; handing it over...": "doggie run se queda con DOGGIE; se lo paso…",
 	"the turn failed: %s":                                  "el turno falló: %s",
+	"%s could not play, so the bell rang: %v":              "no pude tocar %s, así que sonó la campana: %v",
+	"could not fetch a sound: %v":                          "no pude descargar un sonido: %v",
 	"lost the connection to DOGGIE; reconnecting...":       "se perdió la conexión con DOGGIE; reconectando…",
 	"no connection: it goes out when DOGGIE is back":       "sin conexión: sale cuando DOGGIE vuelva",
 	"connected again":                                      "conectado otra vez",

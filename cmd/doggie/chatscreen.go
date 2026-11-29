@@ -19,13 +19,17 @@ type chatScreen interface {
 	Close() error
 }
 
-// openChatUI opens the chat's UI: a full screen on a terminal, plain lines
-// otherwise.
-func openChatUI(cfg config.Config) (chatScreen, error) {
+// openChatUI opens the chat's UI: a full screen on a terminal, where a key
+// silences bell, plain lines otherwise.
+func openChatUI(cfg config.Config, bell *chatBell) (chatScreen, error) {
 	if !console.IsTerminal(os.Stdin, os.Stdout) {
 		return console.Plain(os.Stdin, os.Stdout), nil
 	}
-	return console.OpenScreen(os.Stdin, os.Stdout, screenOptions(cfg))
+	opts := screenOptions(cfg)
+	if bell != nil {
+		opts.Silence = bell.silence
+	}
+	return console.OpenScreen(os.Stdin, os.Stdout, opts)
 }
 
 // screenOptions are the full screen's options for cfg's assistant and

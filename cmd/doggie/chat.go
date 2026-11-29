@@ -63,6 +63,8 @@ type chatOptions struct {
 	host *hosting
 	// words are the chat's own words, in the user's language.
 	words chatWords
+	// bell rings alerts with their sound; nil leaves them to the terminal.
+	bell *chatBell
 	// publish sends a sentence; nil means bus.Publish.
 	publish func(context.Context, *bus.Conn, bus.Subject[events.UtteranceData], events.UtteranceData) (bus.Meta, error)
 }
@@ -95,7 +97,8 @@ func chatCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	ui, err := openChatUI(cfg)
+	o.bell = newChatBell(cfg)
+	ui, err := openChatUI(cfg, o.bell)
 	if err != nil {
 		return err
 	}
@@ -153,7 +156,7 @@ type activityUI interface {
 	SetActivity(text string)
 }
 
-// ringUI calls the user's attention with a sound.
+// ringUI sounds the terminal's bell, as a full screen does.
 type ringUI interface {
 	Ring()
 }
@@ -224,7 +227,8 @@ func stopHere(ui chatUI, own *core, tr translator) {
 // runWithChat runs DOGGIE with its chat in this terminal: logs go to a file,
 // and quitting the chat stops DOGGIE.
 func runWithChat(ctx context.Context, cfg config.Config, selected []factory, client clientFlags) error {
-	ui, err := openChatUI(cfg)
+	bell := newChatBell(cfg)
+	ui, err := openChatUI(cfg, bell)
 	if err != nil {
 		return err
 	}
@@ -266,6 +270,7 @@ func runWithChat(ctx context.Context, cfg config.Config, selected []factory, cli
 	fmt.Fprintln(ui, "· "+tr.f("DOGGIE is running, logging to %s; /help lists the commands, Ctrl+D stops it", logPath))
 	o := defaultChatOptions()
 	o.words = words(cfg.Language)
+	o.bell = bell
 	return chatSession(ctx, conn, ui, states, own, o)
 }
 
@@ -448,6 +453,9 @@ func chat(ctx context.Context, conn *bus.Conn, ui chatUI, states <-chan connStat
 	commandsDone := make(chan commandResult, 64)
 	c.board.tr = c.wordsOr().tr
 	go commander(sctx, conn, o.thread, o.channel, c.wordsOr().tr, commands, commandsDone)
+	if o.bell != nil && ui.IsInteractive() {
+		go o.bell.keep(sctx, ui, c.wordsOr().tr)
+	}
 	if ui.IsInteractive() && o.history > 0 {
 		qctx, cancel := context.WithTimeout(sctx, 3*time.Second)
 		c.openSeq, _ = bus.LastSeq(qctx, conn)
@@ -693,7 +701,11 @@ func (c *chatState) speak(ev bus.Event[events.SpeakData]) bool {
 	}
 	c.view.block(blockKey{ev.CausedBy, ev.Data.Block}, ev.Data.Text)
 	if r, ok := c.ui.(ringUI); ok && ev.Data.Alert {
-		r.Ring()
+		if c.o.bell != nil {
+			c.o.bell.ring(c.ui, c.wordsOr().tr, ev.Data.Sound)
+		} else {
+			r.Ring()
+		}
 	}
 	return true
 }

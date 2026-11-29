@@ -72,13 +72,20 @@ func Names(own map[string]string) []string {
 	return append(names, slices.Sorted(maps.Keys(own))...)
 }
 
-// ErrStoodIn means the sound asked for couldn't be played, and the bell
+// StandInError means the sound asked for couldn't be played, and the bell
 // played instead.
-var ErrStoodIn = errors.New("the bell played instead")
+type StandInError struct {
+	// Err is why the sound couldn't be played.
+	Err error
+}
+
+func (e *StandInError) Error() string { return "the bell played instead: " + e.Err.Error() }
+
+func (e *StandInError) Unwrap() error { return e.Err }
 
 // Play plays the sound called name and returns once it is over, or ctx is
 // done. A sound that can't be played has the bell stand in for it, which
-// Play reports with an error that wraps ErrStoodIn and tells why.
+// Play reports with a [StandInError].
 func (l *Library) Play(ctx context.Context, name string) error {
 	s, err := l.find(name)
 	if err == nil {
@@ -89,7 +96,7 @@ func (l *Library) Play(ctx context.Context, name string) error {
 	if berr := play(ctx, Bell, l.dir); berr != nil {
 		return errors.Join(err, berr)
 	}
-	return fmt.Errorf("%w: %w", ErrStoodIn, err)
+	return &StandInError{Err: err}
 }
 
 // find is the sound called name, if it can be played now. One at a URL

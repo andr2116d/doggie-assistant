@@ -103,7 +103,7 @@ func TestBellStandsInForWhatCantPlay(t *testing.T) {
 				own[tt.name] = tt.where
 			}
 			err := NewLibrary(own, t.TempDir()).Play(context.Background(), tt.name)
-			if !errors.Is(err, ErrStoodIn) || !strings.Contains(err.Error(), tt.why) {
+			if _, ok := errors.AsType[*StandInError](err); !ok || !strings.Contains(err.Error(), tt.why) {
 				t.Errorf("err = %v, want the bell to stand in because %s", err, tt.why)
 			}
 			if got := played(t, log); len(got) == 0 || !strings.HasPrefix(got[len(got)-1], "bell-") {
@@ -204,8 +204,8 @@ func TestSoundNotFetchedYetIsFetchedForNextTime(t *testing.T) {
 	srv, _ := soundServer(t)
 	l := fetchingFrom(NewLibrary(map[string]string{"rooster": srv.URL + "/song"}, t.TempDir()), srv)
 
-	if err := l.Play(context.Background(), "rooster"); !errors.Is(err, ErrStoodIn) {
-		t.Fatalf("err = %v, want the bell to stand in", err)
+	if _, ok := errors.AsType[*StandInError](l.Play(context.Background(), "rooster")); !ok {
+		t.Fatal("the bell didn't stand in")
 	}
 	for i := 0; ; i++ {
 		if _, ok := l.fetched(srv.URL + "/song"); ok {

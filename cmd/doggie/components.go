@@ -179,6 +179,7 @@ func newBrain(d deps) (supervisor.Component, error) {
 				Tools:       tools,
 				Log:         d.log,
 				Warm:        bc.Warm,
+				Keep:        bc.Keep,
 			})
 			if err != nil {
 				return nil, nil, err

@@ -172,7 +172,7 @@ func TestRealSeveralTurnsOnOneProcess(t *testing.T) {
 	}
 	_, tools, _ := realTools(t)
 	p, err := New(Options{
-		Command: "claude", Model: "sonnet", Tools: tools, Log: discardLog(),
+		Command: "claude", Model: "sonnet", Tools: tools, Log: discardLog(), Keep: 1,
 		Dir:    filepath.Join(t.TempDir(), "cc"),
 		System: "You are DOGGIE, a voice assistant. Reply in Spanish in one short sentence.",
 	})
@@ -268,7 +268,7 @@ func TestRealTokensOfAKeptProcess(t *testing.T) {
 	questions := []string{"¿Qué es lo primero de la lista?", "¿Y lo segundo?", "¿Y lo tercero?", "¿Y lo último?", "¿Cuántas cosas son?", "Repite la primera."}
 	run := func(kept bool) (total llm.Tokens) {
 		p, err := New(Options{
-			Command: "claude", Model: "sonnet", Tools: tools, Log: discardLog(),
+			Command: "claude", Model: "sonnet", Tools: tools, Log: discardLog(), Keep: 1,
 			Dir:    filepath.Join(t.TempDir(), "cc"),
 			System: "You are DOGGIE, a voice assistant. Reply in Spanish in one short sentence.",
 		})
@@ -329,7 +329,7 @@ func TestRealSizeOfATurnWithTools(t *testing.T) {
 	}
 	ctx, tools, _ := realTools(t)
 	p, err := New(Options{
-		Command: "claude", Model: "sonnet", Tools: tools, Log: discardLog(),
+		Command: "claude", Model: "sonnet", Tools: tools, Log: discardLog(), Keep: 1,
 		Dir:    filepath.Join(t.TempDir(), "cc"),
 		System: "You are DOGGIE, a voice assistant. Reply in Spanish in one short sentence. Use start_task for real-world actions; it returns at once.",
 	})

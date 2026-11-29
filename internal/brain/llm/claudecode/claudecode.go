@@ -54,8 +54,13 @@ type Options struct {
 	Dir   string
 	Tools Tools
 	Log   *slog.Logger
-	// Warm is how many processes are kept started ahead of their turn.
+	// Warm is how many processes run at least: when fewer do, for turns or
+	// kept for their threads, more are started ahead of their turn. Each
+	// takes about 300 MB of memory.
 	Warm int
+	// Keep is how many processes are kept for the next turns of their
+	// threads, see epoch.go; 0 keeps none, so every turn starts over.
+	Keep int
 	// MaxWarmAge is how long a warm process may wait before it is replaced
 	// by a fresh one. Zero means 10 minutes.
 	MaxWarmAge time.Duration
@@ -85,8 +90,9 @@ type Provider struct {
 	warm            []*proc
 	epochs          map[string]*proc // by thread, see epoch.go
 	procs           map[*proc]bool   // every running process, to kill on Close
-	spawning        int
-	wg              sync.WaitGroup // turns, warm-up spawns and warm watchers
+	// spawning counts processes being started, warm or for a turn.
+	spawning int
+	wg       sync.WaitGroup // turns, warm-up spawns and warm watchers
 }
 
 // New prepares the provider's directory and starts the warm processes.
@@ -100,7 +106,7 @@ func New(opts Options) (*Provider, error) {
 		return nil, errors.New("claudecode: no tools")
 	case opts.Dir == "":
 		return nil, errors.New("claudecode: no directory")
-	case opts.Warm < 0 || opts.TurnTimeout < 0 || opts.MaxWarmAge < 0:
+	case opts.Warm < 0 || opts.Keep < 0 || opts.TurnTimeout < 0 || opts.MaxWarmAge < 0:
 		return nil, errors.New("claudecode: negative option")
 	}
 	if opts.TurnTimeout == 0 {
@@ -225,11 +231,15 @@ func (p *Provider) take() (*proc, error) {
 			p.mu.Unlock()
 			return pr, nil
 		}
-		p.discardLater(pr)
+		p.releaseLater(pr)
 	}
+	p.spawning++
 	p.mu.Unlock()
 
 	pr, err := p.spawnTracked(backup)
+	p.mu.Lock()
+	p.spawning--
+	p.mu.Unlock()
 	if err != nil {
 		p.wg.Done()
 		return nil, err
@@ -257,11 +267,14 @@ func (p *Provider) spawnTracked(backup bool) (*proc, error) {
 	return pr, nil
 }
 
-// fill starts warm processes until there are opts.Warm of them.
+// fill starts warm processes until opts.Warm run. A process kept for a
+// thread counts: on a small machine, one conversation's process is enough
+// memory taken, and a new thread starting meanwhile only waits for the
+// CLI to start, a fraction of a second.
 func (p *Provider) fill() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	need := p.opts.Warm - len(p.warm) - p.spawning
+	need := p.opts.Warm - len(p.procs) - p.spawning
 	if p.closed || need <= 0 {
 		return
 	}

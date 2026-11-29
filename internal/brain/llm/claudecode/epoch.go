@@ -6,10 +6,6 @@ import (
 	"github.com/andr2116d/doggie-assistant/internal/brain/llm"
 )
 
-// maxEpochs is how many processes are kept for the next turns of their
-// threads. Each takes about 200 MB of memory.
-const maxEpochs = 2
-
 // maxEpochTokens is how large a conversation a kept process may hold. Past
 // it the thread starts over on a new process, with the context DOGGIE
 // builds, well before the CLI would shorten the conversation on its own.
@@ -59,7 +55,7 @@ func (p *Provider) takeEpoch(thread string) *proc {
 	}
 	pr := p.forgetEpoch(thread)
 	if !pr.alive() || pr.backup != p.backupLocked() {
-		p.discardLater(pr)
+		p.releaseLater(pr)
 		return nil
 	}
 	p.wg.Add(1)
@@ -67,28 +63,29 @@ func (p *Provider) takeEpoch(thread string) *proc {
 }
 
 // keepEpoch keeps pr for the next turn of thread, and reports false if the
-// provider is closed. Past maxEpochs, the one used longest ago is stopped.
+// provider is closed or keeps none. Past opts.Keep, the one used longest
+// ago is stopped.
 func (p *Provider) keepEpoch(thread string, pr *proc) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.closed || p.opts.Keep == 0 {
 		return false
 	}
 	if p.epochs[thread] != nil {
-		p.discardLater(p.forgetEpoch(thread))
+		p.releaseLater(p.forgetEpoch(thread))
 	}
 	pr.used, pr.released = time.Now(), make(chan struct{})
 	p.epochs[thread] = pr
 	p.wg.Add(1)
 	go p.watchEpoch(thread, pr, pr.released)
-	for len(p.epochs) > maxEpochs {
+	for len(p.epochs) > p.opts.Keep {
 		oldest := thread
 		for t, e := range p.epochs {
 			if e.used.Before(p.epochs[oldest].used) {
 				oldest = t
 			}
 		}
-		p.discardLater(p.forgetEpoch(oldest))
+		p.releaseLater(p.forgetEpoch(oldest))
 	}
 	return true
 }
@@ -98,7 +95,7 @@ func (p *Provider) dropEpoch(thread string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.epochs[thread] != nil && !p.closed {
-		p.discardLater(p.forgetEpoch(thread))
+		p.releaseLater(p.forgetEpoch(thread))
 	}
 }
 
@@ -132,15 +129,23 @@ func (p *Provider) watchEpoch(thread string, pr *proc, released <-chan struct{})
 	}
 	p.forgetEpoch(thread)
 	p.mu.Unlock()
-	p.discard(pr)
+	p.release(pr)
 }
 
-// discardLater stops pr apart, since stopping waits for it to exit. The
-// caller holds p.mu and the provider isn't closed.
-func (p *Provider) discardLater(pr *proc) {
+// releaseLater releases pr apart, since stopping waits for it to exit.
+// The caller holds p.mu and the provider isn't closed.
+func (p *Provider) releaseLater(pr *proc) {
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
-		p.discard(pr)
+		p.release(pr)
 	}()
+}
+
+// release stops pr, which served or waited for a turn, and starts a warm
+// process if fewer than opts.Warm run then. A warm process that dies is
+// only discarded: with a CLI that can't start, refilling would loop.
+func (p *Provider) release(pr *proc) {
+	p.discard(pr)
+	p.fill()
 }

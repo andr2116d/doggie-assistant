@@ -17,7 +17,7 @@ func (p *Provider) attempt(ctx, tctx context.Context, pr *proc, req llm.Request,
 	req.Input = input
 	d, retry := p.serve(ctx, tctx, pr, req, out)
 	if d.Err != nil || req.Continue == "" || !pr.fits() || !p.keepEpoch(req.Turn.ThreadID, pr) {
-		p.discard(pr)
+		p.release(pr)
 	}
 	return d, retry
 }

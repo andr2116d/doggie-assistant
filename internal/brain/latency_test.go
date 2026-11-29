@@ -95,7 +95,7 @@ func newRealStack(t *testing.T, system string, warm int) *realStack {
 	goRun(t, demo.New(connect(t, srv, "demo"), discardLog()).Run)
 	dir := filepath.Join(t.TempDir(), "cc")
 	b := New(connect(t, srv, "brain"), discardLog(), Options{HistoryTurns: 20, NewProvider: func(tools *mcp.Server) (llm.Brain, func(), error) {
-		p, err := claudecode.New(claudecode.Options{Command: "claude", Model: "sonnet", System: system, Dir: dir, Tools: tools, Warm: warm, Log: discardLog()})
+		p, err := claudecode.New(claudecode.Options{Command: "claude", Model: "sonnet", System: system, Dir: dir, Tools: tools, Warm: warm, Keep: 1, Log: discardLog()})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -212,7 +212,7 @@ func newRealStackDown(t *testing.T) *realStack {
 func (r *realStack) startBrain(system string, warm int) {
 	dir := filepath.Join(r.t.TempDir(), "cc")
 	b := New(connect(r.t, r.srv, "brain"), discardLog(), Options{HistoryTurns: 20, NewProvider: func(tools *mcp.Server) (llm.Brain, func(), error) {
-		p, err := claudecode.New(claudecode.Options{Command: "claude", Model: "sonnet", System: system, Dir: dir, Tools: tools, Warm: warm, Log: discardLog()})
+		p, err := claudecode.New(claudecode.Options{Command: "claude", Model: "sonnet", System: system, Dir: dir, Tools: tools, Warm: warm, Keep: 1, Log: discardLog()})
 		if err != nil {
 			return nil, nil, err
 		}

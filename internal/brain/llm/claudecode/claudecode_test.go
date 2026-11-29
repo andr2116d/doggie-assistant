@@ -72,6 +72,7 @@ func testOptions(t *testing.T) Options {
 		Dir:         filepath.Join(t.TempDir(), "claudecode"),
 		Tools:       newTools(t),
 		Log:         discardLog(),
+		Keep:        2,
 	}
 }
 
@@ -1311,7 +1312,7 @@ func TestThreadKeepsItsProcess(t *testing.T) {
 	}
 }
 
-// Each thread has its own process, at most maxEpochs of them: past that
+// Each thread has its own process, at most Keep of them: past that
 // the one used longest ago is stopped, and its thread starts over.
 func TestOnlySomeThreadsKeepAProcess(t *testing.T) {
 	p := newProvider(t, testOptions(t))
@@ -1324,7 +1325,7 @@ func TestOnlySomeThreadsKeepAProcess(t *testing.T) {
 		t.Errorf("thread a moved from process %d to %d", a, pid)
 	}
 	c, _ := epochTurn(t, p, "c", said("todo"), said("nuevo"))
-	waitFor(t, "the process of thread b to stop", func() bool { return !processAlive(b) && p.procCount() == maxEpochs })
+	waitFor(t, "the process of thread b to stop", func() bool { return !processAlive(b) && p.procCount() == p.opts.Keep })
 	if pid, got := epochTurn(t, p, "b", said("todo"), said("nuevo")); pid == b || got != "todo" {
 		t.Errorf("thread b ran on process %d and was sent %q, want a new process and the whole input", pid, got)
 	}
@@ -1452,5 +1453,50 @@ func TestIdleOrDeadKeptProcessIsStopped(t *testing.T) {
 	waitFor(t, "the idle process to stop", func() bool { return !processAlive(second) && p.procCount() == 0 })
 	if pid, got := epochTurn(t, p, "th1", said("todo"), said("nuevo")); pid == second || got != "todo" {
 		t.Errorf("after waiting too long the turn ran on process %d and was sent %q", pid, got)
+	}
+}
+
+// A process kept for a thread is the one that runs: no warm process
+// starts beside it, and one starts again once it is gone.
+func TestKeptProcessTakesTheWarmOnesPlace(t *testing.T) {
+	o := testOptions(t)
+	o.Warm, o.Keep = 1, 1
+	p := newProvider(t, o)
+	waitFor(t, "a warm process", func() bool { return p.warmCount() == 1 })
+
+	kept, _ := epochTurn(t, p, "a", said("todo"), said("nuevo"))
+	time.Sleep(200 * time.Millisecond) // time for a warm one to start, if it would
+	if n, w := p.procCount(), p.warmCount(); n != 1 || w != 0 {
+		t.Fatalf("%d processes, %d warm, beside the one kept: want only it", n, w)
+	}
+
+	p.dropEpoch("a")
+	waitFor(t, "the kept process to stop and a warm one to start", func() bool {
+		return !processAlive(kept) && p.warmCount() == 1 && p.procCount() == 1
+	})
+}
+
+// With Keep 1, only the thread that spoke last keeps its process.
+func TestKeepOneKeepsTheLatestThread(t *testing.T) {
+	o := testOptions(t)
+	o.Keep = 1
+	p := newProvider(t, o)
+	a, _ := epochTurn(t, p, "a", said("todo"), said("nuevo"))
+	b, _ := epochTurn(t, p, "b", said("todo"), said("nuevo"))
+	waitFor(t, "thread a's process to stop", func() bool { return !processAlive(a) })
+	if pid, got := epochTurn(t, p, "b", said("todo"), said("nuevo")); pid != b || got != "nuevo" {
+		t.Errorf("thread b ran on process %d and was sent %q, want its own and only what is new", pid, got)
+	}
+}
+
+// With Keep 0, every turn starts over on a process of its own.
+func TestKeepZeroKeepsNoProcess(t *testing.T) {
+	o := testOptions(t)
+	o.Keep = 0
+	p := newProvider(t, o)
+	first, _ := epochTurn(t, p, "a", said("todo"), said("nuevo"))
+	waitFor(t, "the turn's process to stop", func() bool { return !processAlive(first) && p.procCount() == 0 })
+	if pid, got := epochTurn(t, p, "a", said("todo"), said("nuevo")); pid == first || got != "todo" {
+		t.Errorf("the next turn ran on process %d and was sent %q, want a new one and the whole input", pid, got)
 	}
 }
